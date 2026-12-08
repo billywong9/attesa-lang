@@ -121,9 +121,13 @@ type Vector<n: Size> = Array<F64, n>
 type Matrix<m: Size, n: Size> = Array<Vector<n>, m>   // m rows of n numbers
 ```
 
-- A literal is `[1, 2, 3]`. It cannot be empty: use `fill(0, value)`.
+- A literal is `[1, 2, 3]`. It cannot be empty: use `fill(0, value)`, which
+  also works in `examples`, as in `all_positive(fill(0, 0)) == true`. The
+  value only fixes the element type.
 - `fill(count, value)` makes an array of `count` copies. `count` must be
   proven not negative.
+- Each copy is separate: after `var m: Array<Array<Int, n>, n> = fill(n, fill(n, 0))`,
+  assigning `m[i][i] = 1` changes one row only.
 - `len(a)` is the length. `a[i]` reads an element, and `a[i][j]` an element of
   an array of arrays.
 - Every index must be proven to be in range, `0 <= i` and `i < len(a)`.
@@ -174,7 +178,10 @@ pub fn name<n: Size>(param: Type, other: Type) -> ReturnType
 - All clauses are optional and may come in any order. `requires` and
   `ensures` may each appear several times.
 - `pub` marks a public function. A public function without `intent` or
-  `examples` gets a warning, which does not fail the check.
+  `examples` gets a warning, which does not fail the check. A function
+  without `pub` gets no such warning.
+- `decreases` takes any whole-number expression, including a conditional:
+  `decreases: if found { 0 } else { n - i }`.
 - In `ensures`, `result` is the returned value.
 - `examples` is a list of conditions, each run when the module is checked.
 - There is no `return`. The value of a function is the last expression in its
@@ -222,11 +229,11 @@ optional final expression, which is the block's value.
 | `let x = e` | Name a value. It never changes. |
 | `let x: Natural = e` | The same, proving `e` fits the type. |
 | `var x = e` | A variable that can be assigned. |
-| `var x: Natural = e` | A variable that always holds a `Natural` (see section 6). |
+| `var x: Natural = e` | A variable that always holds a `Natural` (see section 6). An array variable can start as a copy of a parameter: `var out: Array<Int, n> = a`. |
 | `x = e` | Assign a variable. |
 | `a[i] = e`, `a[i][j] = e` | Assign one element of an array variable. |
-| `if c { ... }` | Statement form: no value, `else` optional. |
-| `if c { a } else { b }` | Expression form: both branches give a value. `else if` is allowed. |
+| `if c { ... }` | Statement form: no value, `else` optional, `else if` allowed. It may be followed by the block's final expression. |
+| `if c { a } else { b }` | Expression form: both branches give a value. `else if` is allowed. Braces are always needed: there is no `then`. |
 | `while c ... { ... }` | Loop (see section 6). |
 | `match e { ... }` | See section 3. |
 
@@ -255,11 +262,19 @@ exists i in 0..n: a[i] == wanted
 
 - The range starts at the first number and stops before the second, so
   `0..n` covers every index of an array of length `n`.
+- `..` binds more loosely than arithmetic: `1..n - 1` is the range from `1`
+  to `n - 1`.
+- Over an empty range, such as `0..0`, `forall` is true and `exists` is
+  false. This is why a `forall k in 0..i` invariant holds before the first
+  pass, when `i` is `0`.
 - They are allowed only in contracts (`requires`, `ensures`, `invariant`,
   `where`) and in spec functions.
 - The condition runs as far to the right as it can. Wrap the whole thing in
   parentheses to use it inside a larger condition:
   `result == (forall i in 0..n: a[i] > 0)`.
+- Because the condition runs to the right, `p implies forall i in 0..n: q`
+  needs no parentheses, but `(exists i in 0..n: q) implies p` does.
+- One can sit inside another: `forall i in 0..n: forall j in 0..i: a[j] <= a[i]`.
 - Inside one, only spec functions and the built-ins can be called.
 
 ### Rules that differ from other languages
@@ -360,6 +375,83 @@ pub fn running_total<n: Size>(a: Array<Int, n>) -> Array<Int, n>
 - A recursive spec function such as `sum_to` gives a name to a quantity the
   contract needs. The checker unfolds its definition one step wherever it is
   applied, which is what a step of a loop needs.
+
+### Indexes and spec functions inside contracts
+
+An index or a spec function call inside a contract is not checked on its own.
+If it can be out of range, or outside the spec function's `requires`, nothing
+is known about its value, and the clause will come back as "could not be
+proven". Guard it with `implies` or `and`, both of which apply only when
+their left side is true:
+
+```
+ensures:   n >= 2 implies result[0] == a[n - 1]
+invariant: i >= 1 implies best == max_to(a, i)     // max_to requires 1 <= k
+```
+
+### A Boolean result that equals a `forall`
+
+Carry the same equation through the loop. The checker proves it in both
+directions on each pass:
+
+```
+pub fn all_positive<n: Size>(a: Array<Int, n>) -> Bool
+  ensures: result == (forall i in 0..n: a[i] > 0)
+{
+  var ok = true
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: ok == (forall k in 0..i: a[k] > 0)
+    decreases: n - i
+  {
+    if a[i] <= 0 {
+      ok = false
+    }
+    i = i + 1
+  }
+  ok
+}
+```
+
+### Stopping a loop early
+
+There is no `break`. Put the stopping condition in the loop's condition, and
+give a measure that is still valid on the pass that stops:
+
+```
+var at = -1
+var i = 0
+while i < n and at == -1
+  invariant: 0 <= i and i <= n
+  invariant: at == -1 implies forall k in 0..i: a[k] != wanted
+  invariant: at != -1 implies 0 <= at and at < n and a[at] == wanted
+  decreases: if at == -1 { n - i } else { 0 }
+{
+  if a[i] == wanted {
+    at = i
+  } else {
+    i = i + 1
+  }
+}
+```
+
+### Proving an `exists`
+
+The checker does not search for the index that makes an `exists` true. Keep
+it in a variable, a witness, and state in an invariant what is true at that
+index. `exists` then follows from the witness:
+
+```
+// ensures: exists i in 0..n: a[i] == result      (with requires: n >= 1)
+var best = a[0]
+var w = 0
+...
+  invariant: 0 <= w and w < n and a[w] == best
+```
+
+The same holds across a call: a caller can use an `exists` from a callee's
+`ensures`, and can prove one of its own only from a value it can name.
 
 ### Nested loops
 

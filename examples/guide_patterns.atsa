@@ -1,0 +1,149 @@
+module guide_patterns
+
+spec fn max_to<n: Size>(a: Array<Int, n>, k: Int) -> Int
+  requires:  1 <= k and k <= n
+  decreases: k
+{
+  if k == 1 { a[0] } else { if a[k - 1] > max_to(a, k - 1) { a[k - 1] } else { max_to(a, k - 1) } }
+}
+
+pub fn all_positive<n: Size>(a: Array<Int, n>) -> Bool
+  intent:  "Say whether every element is above zero."
+  ensures: result == (forall i in 0..n: a[i] > 0)
+  examples:
+    all_positive(fill(0, 0)) == true
+    all_positive([1, 2]) == true
+    all_positive([1, 0]) == false
+{
+  var ok = true
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: ok == (forall k in 0..i: a[k] > 0)
+    decreases: n - i
+  {
+    if a[i] <= 0 {
+      ok = false
+    }
+    i = i + 1
+  }
+  ok
+}
+
+pub fn find<n: Size>(a: Array<Int, n>, wanted: Int) -> Int
+  intent:  "Index of the first match, or -1."
+  ensures: result == -1 implies forall i in 0..n: a[i] != wanted
+  ensures: result != -1 implies 0 <= result and result < n and a[result] == wanted
+  ensures: (exists i in 0..n: a[i] == wanted) implies result != -1
+  examples:
+    find([4, 5, 6], 5) == 1
+    find([4, 5, 6], 9) == -1
+{
+  var at = -1
+  var i = 0
+  while i < n and at == -1
+    invariant: 0 <= i and i <= n
+    invariant: at == -1 implies forall k in 0..i: a[k] != wanted
+    invariant: at != -1 implies 0 <= at and at < n and a[at] == wanted
+    decreases: if at == -1 { n - i } else { 0 }
+  {
+    if a[i] == wanted {
+      at = i
+    } else if a[i] > wanted {
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  at
+}
+
+fn helper(x: Int) -> Int
+  ensures: result == x + 1
+{
+  x + 1
+}
+
+pub fn has_big<n: Size>(a: Array<Int, n>) -> Bool
+  intent: "Is some element above 100?"
+  requires: n >= 1
+  ensures: result implies exists i in 0..n: a[i] > 100
+  ensures: forall i in 1..n - 1: a[i] <= 100 or result or true
+  ensures: n >= 2 implies a[1] == a[1]
+  ensures: forall i in 0..n: forall j in 0..n: a[i] + a[j] == a[j] + a[i]
+  examples:
+    has_big([1, 200]) == true
+{
+  var found = false
+  var w = 0
+  var i = 0
+  var best = a[0]
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: 0 <= w and w < n
+    invariant: found implies a[w] > 100
+    invariant: i >= 1 implies best == max_to(a, i)
+    decreases: n - i
+  {
+    if a[i] > 100 {
+      found = true
+      w = i
+    }
+    if i == 0 { best = a[0] } else { if a[i] > best { best = a[i] } }
+    i = i + 1
+  }
+  found
+}
+pub fn largest<n: Size>(a: Array<Int, n>) -> Int
+  intent: "Largest element."
+  requires: n >= 1
+  ensures: exists i in 0..n: a[i] == result
+  ensures: forall i in 0..n: a[i] <= result
+  examples:
+    largest([3, 9, 2]) == 9
+{
+  var best = a[0]
+  var w = 0
+  var i = 1
+  while i < n
+    invariant: 1 <= i and i <= n
+    invariant: 0 <= w and w < n and a[w] == best
+    invariant: forall k in 0..i: a[k] <= best
+    decreases: n - i
+  {
+    if a[i] > best {
+      best = a[i]
+      w = i
+    }
+    i = i + 1
+  }
+  best
+}
+pub fn top<n: Size>(a: Array<Int, n>) -> Int
+  intent: "Same, through a call."
+  requires: n >= 1
+  ensures: exists i in 0..n: a[i] == result
+  examples:
+    top([1]) == 1
+{
+  largest(a)
+}
+pub fn id2(n: Int) -> Array<Array<Int, n>, n>
+  intent: "Identity."
+  requires: n >= 0
+  ensures: forall i in 0..n: result[i][i] == 1
+  examples:
+    id2(2) == [[1, 0], [0, 1]]
+{
+  var m: Array<Array<Int, n>, n> = fill(n, fill(n, 0))
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: forall k in 0..i: m[k][k] == 1
+    decreases: n - i
+  {
+    m[i][i] = 1
+    i = i + 1
+  }
+  m
+}

@@ -517,3 +517,12 @@ fn quantifiers_run_in_the_interpreter() {
     assert_eq!(eval("contents", "forall i in 0..3: i < 3"), (true, "true".to_string()));
     assert_eq!(eval("contents", "exists i in 0..3: i == 7"), (true, "false".to_string()));
 }
+
+#[test]
+fn guide_patterns_verify() {
+    // Every pattern the guide teaches for quantifiers, early exit and
+    // witnesses must keep verifying, or the guide is wrong.
+    let (ok, out) = check("guide_patterns");
+    assert!(ok, "{}", out);
+    assert!(out.contains("\"failed\": 0") || out.contains("\"failed\":0"), "{}", out);
+}
