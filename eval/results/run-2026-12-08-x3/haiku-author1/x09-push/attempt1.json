@@ -1,0 +1,36 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 11,
+    "proven": 11,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 0,
+    "examples_failed": 0,
+    "generate_ms": 0.11,
+    "solver_ms": 11.95,
+    "total_ms": 12.09
+  },
+  "functions": [
+    { "name": "push<Int>", "proven": 11, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "push<Int>", "kind": "let_refinement", "clause": "items: its length is n", "status": "proven" },
+    { "function": "push<Int>", "kind": "index_in_range", "clause": "index s.top is within the array", "status": "proven" },
+    { "function": "push<Int>", "kind": "let_refinement", "clause": "items: its length is n", "status": "proven" },
+    { "function": "push<Int>", "kind": "return_refinement", "clause": "the result: field items: its length is n", "status": "proven" },
+    { "function": "push<Int>", "kind": "return_refinement", "clause": "the result: Stack<Int> requires (0 <= self.top) and (self.top <= n)", "status": "proven" },
+    { "function": "push<Int>", "kind": "ensures", "clause": "result.top == s.top + 1", "status": "proven" },
+    { "function": "push<Int>", "kind": "clause_defined", "clause": "index s.top is within result.items, in the ensures clause 'result.items[s.top] == x'", "status": "proven" },
+    { "function": "push<Int>", "kind": "ensures", "clause": "result.items[s.top] == x", "status": "proven" },
+    { "function": "push<Int>", "kind": "clause_defined", "clause": "index i is within result.items, in the ensures clause 'forall i in 0..s.top: result.items[i] == s.items[i]'", "status": "proven" },
+    { "function": "push<Int>", "kind": "clause_defined", "clause": "index i is within s.items, in the ensures clause 'forall i in 0..s.top: result.items[i] == s.items[i]'", "status": "proven" },
+    { "function": "push<Int>", "kind": "ensures", "clause": "forall i in 0..s.top: result.items[i] == s.items[i]", "status": "proven" }
+  ],
+  "diagnostics": [
+    { "code": "W0702", "severity": "warning", "kind": "missing_examples", "function": "push<Int>", "line": 8, "message": "public function 'push<Int>' has no examples", "suggestions": ["add an examples clause with at least one concrete call"] }
+  ]
+}

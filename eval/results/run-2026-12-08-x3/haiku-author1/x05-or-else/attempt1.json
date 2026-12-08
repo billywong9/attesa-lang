@@ -1,0 +1,1 @@
+{ "ok": false, "diagnostics": [ { "code": "E0201", "severity": "error", "kind": "type_error", "message": "or_else<Int>: the type of 'None' cannot be worked out here: it depends on type parameter 'T' of Option, so give the value a type, as in 'let x: Option<...> = ...'" } ] }

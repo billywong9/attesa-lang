@@ -1,0 +1,22 @@
+module task
+// HEADER-BEGIN
+type Stack<T, n: Size> = {
+  top: Int,
+  items: Array<T, n>,
+} where 0 <= self.top and self.top <= n
+
+pub fn push<T, n: Size>(s: Stack<T, n>, x: T) -> Stack<T, n>
+  intent:   "Put x on top of a stack that has room."
+  effects:  none
+  requires: s.top < n
+  ensures:  result.top == s.top + 1
+  ensures:  result.items[s.top] == x
+  ensures:  forall i in 0..s.top: result.items[i] == s.items[i]
+// HEADER-END
+  examples:
+    push(Stack { top: 1, items: [5, 0] }, 7) == Stack { top: 2, items: [5, 7] }
+{
+  var items: Array<T, n> = s.items
+  items[s.top] = x
+  Stack { top: s.top + 1, items: items }
+}

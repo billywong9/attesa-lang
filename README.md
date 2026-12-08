@@ -386,9 +386,9 @@ The checker has no Rust dependencies outside the standard library.
 
 ## Next steps
 
-1. A third AI-author test, once the harness keeps reference solutions out of
-   the authors' reach and records their commands independently. See
-   `eval/RESULTS-hard.md`.
+1. The checker limits the third AI-author test found: quantified facts with
+   a shifted index, and unproven obligations that say too little. See
+   `eval/RESULTS-3.md`.
 2. Calling existing numerical libraries through trusted interop, with shapes
    proven at the boundary.
 3. Incremental checking with cached results per definition.

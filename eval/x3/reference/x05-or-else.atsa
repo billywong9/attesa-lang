@@ -1,0 +1,21 @@
+module task
+// HEADER-BEGIN
+type Option<T> =
+  | Some { value: T }
+  | None
+
+pub fn or_else<T>(first: Option<T>, second: Option<T>) -> Option<T>
+// HEADER-END
+  intent:   "The first option if it holds a value, otherwise the second."
+  effects:  none
+  ensures:  first != None implies result == first
+  ensures:  first == None implies result == second
+  examples:
+    or_else(Some { value: 1 }, Some { value: 2 }) == Some { value: 1 }
+    or_else(None, Some { value: 2 }) == Some { value: 2 }
+{
+  match first {
+    Some { value } => first,
+    None => second,
+  }
+}

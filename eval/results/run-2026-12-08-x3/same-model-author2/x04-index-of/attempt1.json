@@ -1,0 +1,43 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 18,
+    "proven": 18,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 0,
+    "examples_failed": 0,
+    "generate_ms": 0.25,
+    "solver_ms": 13.96,
+    "total_ms": 14.23
+  },
+  "functions": [
+    { "name": "last_index_of<Int>", "proven": 18, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "-1 <= at and at < i (when the loop starts)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index at is within a, in the invariant clause '0 <= at and at < n implies a[at] == wanted'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "0 <= at and at < n implies a[at] == wanted (when the loop starts)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause '-1 <= at and at < i and i <= n implies forall k in at + 1..i: a[k] != wanted'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "-1 <= at and at < i and i <= n implies forall k in at + 1..i: a[k] != wanted (when the loop starts)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "-1 <= at and at < i (after each pass of the loop)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index at is within a, in the invariant clause '0 <= at and at < n implies a[at] == wanted'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "0 <= at and at < n implies a[at] == wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause '-1 <= at and at < i and i <= n implies forall k in at + 1..i: a[k] != wanted'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "-1 <= at and at < i and i <= n implies forall k in at + 1..i: a[k] != wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index value is within a, in the ensures clause 'match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index i is within a, in the ensures clause 'match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index i is within a, in the ensures clause 'match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "ensures", "clause": "match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }", "status": "proven" }
+  ],
+  "diagnostics": [
+    { "code": "W0702", "severity": "warning", "kind": "missing_examples", "function": "last_index_of<Int>", "line": 7, "message": "public function 'last_index_of<Int>' has no examples", "suggestions": ["add an examples clause with at least one concrete call"] }
+  ]
+}

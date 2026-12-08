@@ -1,0 +1,33 @@
+module task
+
+pub fn max_gap<n: Size>(a: Array<Int, n>) -> Int
+  intent:  "The largest amount by which an element exceeds the one before it, or 0 if there is no rise."
+  effects: none
+  ensures: result >= 0
+  ensures: forall i in 1..n: a[i] - a[i - 1] <= result
+  ensures: result == 0 or (exists i in 1..n: a[i] - a[i - 1] == result)
+  examples:
+    max_gap([1, 5, 3, 10]) == 7
+    max_gap([5, 3, 1]) == 0
+    max_gap([4]) == 0
+    max_gap([2, 3]) == 1
+    max_gap(fill(0, 0)) == 0
+{
+  var best = 0
+  var w = 1
+  var i = 1
+  while i < n
+    invariant: 1 <= i and (i <= n or i == 1)
+    invariant: best >= 0
+    invariant: forall k in 1..i: k < n implies a[k] - a[k - 1] <= best
+    invariant: best == 0 or (1 <= w and w < i and w < n and a[w] - a[w - 1] == best)
+    decreases: n - i
+  {
+    if a[i] - a[i - 1] > best {
+      best = a[i] - a[i - 1]
+      w = i
+    }
+    i = i + 1
+  }
+  best
+}

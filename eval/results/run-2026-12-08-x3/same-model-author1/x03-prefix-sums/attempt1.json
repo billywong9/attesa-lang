@@ -1,0 +1,56 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 2,
+    "obligations": 30,
+    "proven": 30,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 0,
+    "examples_failed": 0,
+    "generate_ms": 0.31,
+    "solver_ms": 16.87,
+    "total_ms": 17.21
+  },
+  "functions": [
+    { "name": "sum_to", "proven": 4, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false },
+    { "name": "prefix_sums", "proven": 26, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "sum_to", "kind": "call_requires", "clause": "call to sum_to: argument a: its length is n", "status": "proven" },
+    { "function": "sum_to", "kind": "call_requires", "clause": "call to sum_to: 0 <= k and k <= n", "status": "proven" },
+    { "function": "sum_to", "kind": "termination", "clause": "decreases k gets smaller at the recursive call and stays non-negative", "status": "proven" },
+    { "function": "sum_to", "kind": "index_in_range", "clause": "index k - 1 is within a", "status": "proven" },
+    { "function": "prefix_sums", "kind": "let_refinement", "clause": "out: its length is n", "status": "proven" },
+    { "function": "prefix_sums", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires argument a: its length is n, in the invariant clause 'sum == sum_to(a, i)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires 0 <= k and k <= n, in the invariant clause 'sum == sum_to(a, i)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "loop_invariant", "clause": "sum == sum_to(a, i) (when the loop starts)", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "index k is within out, in the invariant clause 'forall k in 0..i: out[k] == sum_to(a, k + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires argument a: its length is n, in the invariant clause 'forall k in 0..i: out[k] == sum_to(a, k + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires 0 <= k and k <= n, in the invariant clause 'forall k in 0..i: out[k] == sum_to(a, k + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "loop_invariant", "clause": "forall k in 0..i: out[k] == sum_to(a, k + 1) (when the loop starts)", "status": "proven" },
+    { "function": "prefix_sums", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "prefix_sums", "kind": "index_in_range", "clause": "index i is within the array", "status": "proven" },
+    { "function": "prefix_sums", "kind": "let_refinement", "clause": "out: its length is n", "status": "proven" },
+    { "function": "prefix_sums", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires argument a: its length is n, in the invariant clause 'sum == sum_to(a, i)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires 0 <= k and k <= n, in the invariant clause 'sum == sum_to(a, i)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "loop_invariant", "clause": "sum == sum_to(a, i) (after each pass of the loop)", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "index k is within out, in the invariant clause 'forall k in 0..i: out[k] == sum_to(a, k + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires argument a: its length is n, in the invariant clause 'forall k in 0..i: out[k] == sum_to(a, k + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires 0 <= k and k <= n, in the invariant clause 'forall k in 0..i: out[k] == sum_to(a, k + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "loop_invariant", "clause": "forall k in 0..i: out[k] == sum_to(a, k + 1) (after each pass of the loop)", "status": "proven" },
+    { "function": "prefix_sums", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "prefix_sums", "kind": "return_refinement", "clause": "the result: its length is n", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "index i is within result, in the ensures clause 'forall i in 0..n: result[i] == sum_to(a, i + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires argument a: its length is n, in the ensures clause 'forall i in 0..n: result[i] == sum_to(a, i + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "clause_defined", "clause": "sum_to requires 0 <= k and k <= n, in the ensures clause 'forall i in 0..n: result[i] == sum_to(a, i + 1)'", "status": "proven" },
+    { "function": "prefix_sums", "kind": "ensures", "clause": "forall i in 0..n: result[i] == sum_to(a, i + 1)", "status": "proven" }
+  ],
+  "diagnostics": [
+    { "code": "W0702", "severity": "warning", "kind": "missing_examples", "function": "prefix_sums", "line": 10, "message": "public function 'prefix_sums' has no examples", "suggestions": ["add an examples clause with at least one concrete call"] }
+  ]
+}

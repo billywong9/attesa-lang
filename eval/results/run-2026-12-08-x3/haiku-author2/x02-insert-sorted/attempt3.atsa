@@ -1,0 +1,49 @@
+module task
+
+pub fn insert_sorted<n: Size>(a: Array<Int, n>, x: Int) -> Array<Int, n + 1>
+  intent:   "Insert x into a sorted array, keeping it sorted."
+  effects:  none
+  requires: forall i in 0..n: forall j in 0..i: a[j] <= a[i]
+  ensures:  forall i in 0..n + 1: forall j in 0..i: result[j] <= result[i]
+  ensures:  exists p in 0..n + 1: result[p] == x
+              and (forall i in 0..p: result[i] == a[i])
+              and (forall i in p + 1..n + 1: result[i] == a[i - 1])
+{
+  // p: the number of elements smaller than x, which form a prefix
+  var p = 0
+  while p < n and a[p] < x
+    invariant: 0 <= p and p <= n
+    invariant: forall k in 0..p: a[k] < x
+    decreases: n - p
+  {
+    p = p + 1
+  }
+  var out: Array<Int, n + 1> = fill(n + 1, x)
+  var i = 0
+  while i < p
+    invariant: 0 <= i and i <= p
+    invariant: out[p] == x
+    invariant: forall k in 0..i: out[k] == a[k]
+    decreases: p - i
+  {
+    out[i] = a[i]
+    i = i + 1
+  }
+  i = p
+  while i < n
+    invariant: p <= i and i <= n
+    invariant: out[p] == x
+    invariant: forall k in 0..p: out[k] == a[k]
+    invariant: forall k in 0..p: out[k] < x
+    invariant: forall k in p..i: out[k + 1] == a[k]
+    invariant: forall k in p..n: a[k] >= x
+    invariant: forall j in 0..n: forall k in 0..j: a[k] <= a[j]
+    invariant: forall j in p + 1..i + 1: out[j] >= x
+    invariant: forall j in p + 1..i + 1: forall k in p + 1..j: out[k] <= out[j]
+    decreases: n - i
+  {
+    out[i + 1] = a[i]
+    i = i + 1
+  }
+  out
+}

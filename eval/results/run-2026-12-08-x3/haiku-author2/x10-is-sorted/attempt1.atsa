@@ -1,0 +1,28 @@
+module task
+
+pub fn is_sorted<n: Size>(a: Array<Int, n>) -> Bool
+  intent:   "Whether each element is at least as large as the one before it."
+  effects:  none
+  ensures:  result == (forall i in 0..n: i + 1 >= n or a[i] <= a[i + 1])
+  examples:
+    is_sorted([1, 2, 2, 5]) == true
+    is_sorted([3, 1]) == false
+    is_sorted([7]) == true
+    is_sorted(fill(0, 0)) == true
+{
+  var ok = true
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: ok == (forall k in 0..i: k + 1 >= n or a[k] <= a[k + 1])
+    decreases: n - i
+  {
+    if i + 1 < n {
+      if a[i] > a[i + 1] {
+        ok = false
+      }
+    }
+    i = i + 1
+  }
+  ok
+}

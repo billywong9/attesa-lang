@@ -1,0 +1,33 @@
+module task
+// HEADER-BEGIN
+pub fn max_gap<n: Size>(a: Array<Int, n>) -> Int
+// HEADER-END
+  intent:   "The largest rise between neighbouring elements, or 0 if nothing rises."
+  effects:  none
+  ensures:  result >= 0
+  ensures:  forall i in 1..n: a[i] - a[i - 1] <= result
+  ensures:  result == 0 or (exists i in 1..n: a[i] - a[i - 1] == result)
+  examples:
+    max_gap([1, 4, 2, 9]) == 7
+    max_gap([5, 3]) == 0
+{
+  if n < 2 {
+    0
+  } else {
+    var best = 0
+    var i = 1
+    while i < n
+      invariant: 1 <= i and i <= n
+      invariant: best >= 0
+      invariant: forall k in 1..i: a[k] - a[k - 1] <= best
+      invariant: best == 0 or (exists k in 1..i: a[k] - a[k - 1] == best)
+      decreases: n - i
+    {
+      if a[i] - a[i - 1] > best {
+        best = a[i] - a[i - 1]
+      }
+      i = i + 1
+    }
+    best
+  }
+}

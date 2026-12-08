@@ -1,0 +1,53 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 28,
+    "proven": 28,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 5,
+    "examples_failed": 0,
+    "generate_ms": 0.34,
+    "solver_ms": 20.39,
+    "total_ms": 20.98
+  },
+  "functions": [
+    { "name": "max_gap", "proven": 28, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "1 <= i and (i <= n or i == 1) (when the loop starts)", "status": "proven" },
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "best >= 0 (when the loop starts)", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause 'forall k in 1..i: k < n implies a[k] - a[k - 1] <= best'", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index k - 1 is within a, in the invariant clause 'forall k in 1..i: k < n implies a[k] - a[k - 1] <= best'", "status": "proven" },
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "forall k in 1..i: k < n implies a[k] - a[k - 1] <= best (when the loop starts)", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index w is within a, in the invariant clause 'best == 0 or (1 <= w and w < i and w < n and a[w] - a[w - 1] == best)'", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index w - 1 is within a, in the invariant clause 'best == 0 or (1 <= w and w < i and w < n and a[w] - a[w - 1] == best)'", "status": "proven" },
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "best == 0 or (1 <= w and w < i and w < n and a[w] - a[w - 1] == best) (when the loop starts)", "status": "proven" },
+    { "function": "max_gap", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "max_gap", "kind": "index_in_range", "clause": "index i - 1 is within a", "status": "proven" },
+    { "function": "max_gap", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "max_gap", "kind": "index_in_range", "clause": "index i - 1 is within a", "status": "proven" },
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "1 <= i and (i <= n or i == 1) (after each pass of the loop)", "status": "proven" },
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "best >= 0 (after each pass of the loop)", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause 'forall k in 1..i: k < n implies a[k] - a[k - 1] <= best'", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index k - 1 is within a, in the invariant clause 'forall k in 1..i: k < n implies a[k] - a[k - 1] <= best'", "status": "proven" },
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "forall k in 1..i: k < n implies a[k] - a[k - 1] <= best (after each pass of the loop)", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index w is within a, in the invariant clause 'best == 0 or (1 <= w and w < i and w < n and a[w] - a[w - 1] == best)'", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index w - 1 is within a, in the invariant clause 'best == 0 or (1 <= w and w < i and w < n and a[w] - a[w - 1] == best)'", "status": "proven" },
+    { "function": "max_gap", "kind": "loop_invariant", "clause": "best == 0 or (1 <= w and w < i and w < n and a[w] - a[w - 1] == best) (after each pass of the loop)", "status": "proven" },
+    { "function": "max_gap", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "max_gap", "kind": "ensures", "clause": "result >= 0", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index i is within a, in the ensures clause 'forall i in 1..n: a[i] - a[i - 1] <= result'", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index i - 1 is within a, in the ensures clause 'forall i in 1..n: a[i] - a[i - 1] <= result'", "status": "proven" },
+    { "function": "max_gap", "kind": "ensures", "clause": "forall i in 1..n: a[i] - a[i - 1] <= result", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index i is within a, in the ensures clause 'result == 0 or (exists i in 1..n: a[i] - a[i - 1] == result)'", "status": "proven" },
+    { "function": "max_gap", "kind": "clause_defined", "clause": "index i - 1 is within a, in the ensures clause 'result == 0 or (exists i in 1..n: a[i] - a[i - 1] == result)'", "status": "proven" },
+    { "function": "max_gap", "kind": "ensures", "clause": "result == 0 or (exists i in 1..n: a[i] - a[i - 1] == result)", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

@@ -1,0 +1,39 @@
+module task
+// HEADER-BEGIN
+pub fn sort<n: Size>(a: Array<Int, n>) -> Array<Int, n>
+  intent:   "The elements in ascending order."
+  effects:  none
+  ensures:  forall i in 0..n: forall j in 0..i: result[j] <= result[i]
+// HEADER-END
+  examples:
+    sort([3, 1, 2]) == [1, 2, 3]
+{
+  var out: Array<Int, n> = a
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: forall p in 0..i: forall q in 0..p: out[q] <= out[p]
+    invariant: forall p in 0..i: forall q in i..n: out[p] <= out[q]
+    decreases: n - i
+  {
+    var m = i
+    var j = i + 1
+    while j < n
+      invariant: i < j and j <= n
+      invariant: i <= m and m < j
+      invariant: forall q in i..j: out[m] <= out[q]
+      decreases: n - j
+    {
+      if out[j] < out[m] {
+        m = j
+      }
+      j = j + 1
+    }
+    let lo = out[m]
+    let hi = out[i]
+    out[i] = lo
+    out[m] = hi
+    i = i + 1
+  }
+  out
+}

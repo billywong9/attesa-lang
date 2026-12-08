@@ -1,0 +1,30 @@
+module task
+// HEADER-BEGIN
+pub fn is_sorted<n: Size>(a: Array<Int, n>) -> Bool
+// HEADER-END
+  intent:   "Whether the elements are in ascending order, allowing equal neighbours."
+  effects:  none
+  ensures:  result == (forall i in 1..n: a[i - 1] <= a[i])
+  examples:
+    is_sorted([1, 2, 2]) == true
+    is_sorted([2, 1]) == false
+    is_sorted(fill(0, 0)) == true
+{
+  if n < 2 {
+    true
+  } else {
+    var ok = true
+    var i = 1
+    while i < n
+      invariant: 1 <= i and i <= n
+      invariant: ok == (forall k in 1..i: a[k - 1] <= a[k])
+      decreases: n - i
+    {
+      if a[i - 1] > a[i] {
+        ok = false
+      }
+      i = i + 1
+    }
+    ok
+  }
+}

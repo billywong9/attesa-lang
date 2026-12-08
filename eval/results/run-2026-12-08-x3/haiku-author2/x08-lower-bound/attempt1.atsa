@@ -1,0 +1,29 @@
+module task
+pub fn lower_bound<n: Size>(a: Array<Int, n>, x: Int) -> Int
+  intent:   "The first position whose element is at least x, or n if there is none."
+  effects:  none
+  requires: forall i in 0..n: forall j in 0..i: a[j] <= a[i]
+  ensures:  0 <= result and result <= n
+  ensures:  forall i in 0..result: a[i] < x
+  ensures:  forall i in result..n: a[i] >= x
+  examples:
+    lower_bound([1, 3, 3, 7], 3) == 1
+    lower_bound([1, 3], 9) == 2
+{
+  var lo = 0
+  var hi = n
+  while lo < hi
+    invariant: 0 <= lo and lo <= hi and hi <= n
+    invariant: forall k in 0..lo: a[k] < x
+    invariant: forall k in hi..n: a[k] >= x
+    decreases: hi - lo
+  {
+    let mid = lo + (hi - lo) / 2
+    if a[mid] < x {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  lo
+}

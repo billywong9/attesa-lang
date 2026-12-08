@@ -1,0 +1,23 @@
+module task
+
+type Option<T> =
+  | Some { value: T }
+  | None
+
+pub fn or_else<T>(first: Option<T>, second: Option<T>) -> Option<T>
+  intent:   "Return first if it holds a value, otherwise second."
+  effects:  none
+  ensures:  match first {
+             Some { value } => result == first,
+             None => result == second,
+           }
+  examples:
+    or_else(Some { value: 1 }, Some { value: 2 }) == Some { value: 1 }
+    or_else(None, Some { value: 2 }) == Some { value: 2 }
+    or_else(None, None) == None
+{
+  match first {
+    Some { value } => first,
+    None => second,
+  }
+}

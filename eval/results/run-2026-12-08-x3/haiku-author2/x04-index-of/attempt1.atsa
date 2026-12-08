@@ -1,0 +1,33 @@
+module task
+
+type Option<T> =
+  | Some { value: T }
+  | None
+
+pub fn last_index_of<T, n: Size>(a: Array<T, n>, wanted: T) -> Option<Int>
+  intent:   "The position of the last element equal to wanted, if there is one."
+  effects:  none
+  ensures:  match result {
+              Some { value } => 0 <= value and value < n and a[value] == wanted
+                                and (forall i in value + 1..n: a[i] != wanted),
+              None => forall i in 0..n: a[i] != wanted,
+            }
+{
+  var best: Option<Int> = None
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: match best {
+                 Some { value } => 0 <= value and value < i and a[value] == wanted
+                                   and (forall k in value + 1..i: a[k] != wanted),
+                 None => forall k in 0..i: a[k] != wanted,
+               }
+    decreases: n - i
+  {
+    if a[i] == wanted {
+      best = Some { value: i }
+    }
+    i = i + 1
+  }
+  best
+}

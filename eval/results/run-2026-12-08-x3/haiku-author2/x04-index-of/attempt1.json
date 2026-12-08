@@ -1,0 +1,41 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 16,
+    "proven": 16,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 0,
+    "examples_failed": 0,
+    "generate_ms": 0.31,
+    "solver_ms": 15.58,
+    "total_ms": 15.92
+  },
+  "functions": [
+    { "name": "last_index_of<Int>", "proven": 16, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index value is within a, in the invariant clause 'match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause 'match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause 'match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, } (when the loop starts)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index value is within a, in the invariant clause 'match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause 'match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index k is within a, in the invariant clause 'match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "loop_invariant", "clause": "match best { Some { value } => 0 <= value and value < i and a[value] == wanted and (forall k in value + 1..i: a[k] != wanted), None => forall k in 0..i: a[k] != wanted, } (after each pass of the loop)", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index value is within a, in the ensures clause 'match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index i is within a, in the ensures clause 'match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "clause_defined", "clause": "index i is within a, in the ensures clause 'match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }'", "status": "proven" },
+    { "function": "last_index_of<Int>", "kind": "ensures", "clause": "match result { Some { value } => 0 <= value and value < n and a[value] == wanted and (forall i in value + 1..n: a[i] != wanted), None => forall i in 0..n: a[i] != wanted, }", "status": "proven" }
+  ],
+  "diagnostics": [
+    { "code": "W0702", "severity": "warning", "kind": "missing_examples", "function": "last_index_of<Int>", "line": 7, "message": "public function 'last_index_of<Int>' has no examples", "suggestions": ["add an examples clause with at least one concrete call"] }
+  ]
+}

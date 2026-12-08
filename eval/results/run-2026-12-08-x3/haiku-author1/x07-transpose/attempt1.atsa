@@ -1,0 +1,28 @@
+module task
+
+pub fn transpose<m: Size, n: Size>(a: Array<Array<Int, n>, m>) -> Array<Array<Int, m>, n>
+  intent:   "Rows become columns: element [j][i] of the result is element [i][j] of a."
+  effects:  none
+  ensures:  forall j in 0..n: forall i in 0..m: result[j][i] == a[i][j]
+{
+  var out: Array<Array<Int, m>, n> = fill(n, fill(m, 0))
+  var j = 0
+  while j < n
+    invariant: 0 <= j and j <= n
+    invariant: forall jj in 0..j: forall ii in 0..m: out[jj][ii] == a[ii][jj]
+    decreases: n - j
+  {
+    var i = 0
+    while i < m
+      invariant: 0 <= i and i <= m
+      invariant: forall jj in 0..j: forall ii in 0..m: out[jj][ii] == a[ii][jj]
+      invariant: forall ii in 0..i: out[j][ii] == a[ii][j]
+      decreases: m - i
+    {
+      out[j][i] = a[i][j]
+      i = i + 1
+    }
+    j = j + 1
+  }
+  out
+}
