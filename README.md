@@ -4,7 +4,7 @@ Attesa is a programming language for software that is written mostly by AI and
 reviewed by people. Every function states its contract, its effects and its
 resource use, and the compiler proves the body against them.
 
-This repository holds the **prototype checker**, version 0.7. It covers a small
+This repository holds the **prototype checker**, version 0.8. It covers a small
 subset of the language and exists to test two claims the design depends on:
 
 1. A useful share of contracts can be proven automatically.
@@ -40,7 +40,7 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
     suggestion: or add a requires clause that excludes the failing inputs
 ```
 
-## Language subset in 0.7
+## Language subset in 0.8
 
 | Area | Supported |
 | --- | --- |
@@ -50,6 +50,7 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
 | Operators | `impl Add for Vector { fn add(...) }` for `+ - * /` and unary `-`; `float(n)` converts an `Int` |
 | Records | `type Account = { id: Int, balance: Money }`, field access, `with` updates, an optional `where` condition on the whole record |
 | Sum types | `type E = \| A \| B { x: Int }`, with exhaustive `match` |
+| Type parameters | Generic records, sum types and functions: `type Option<T> = \| Some { value: T } \| None`, `fn first<T, n: Size>(a: Array<T, n>) -> Option<T>` |
 | Functions | Parameters, a return type, a body of statements ending in a value |
 | Statements | `let`, `var`, assignment, `if` with or without `else`, `while` with `invariant` and `decreases` |
 | Contracts | `intent`, `effects`, `requires`, `ensures`, `ensures(checked)`, `decreases`, `examples` |
@@ -169,6 +170,44 @@ stored, `examples/matrix.atsa` proves a three-matrix product for every size.
 - **Records that hold floats or arrays can be compared** with `==`, field by
   field.
 
+### Type parameters
+
+```
+type Option<T> =
+  | Some { value: T }
+  | None
+
+pub fn first<T, n: Size>(a: Array<T, n>) -> Option<T>
+  ensures: n == 0 implies result == None
+  ensures: n >= 1 implies result == Some { value: a[0] }
+{
+  if n == 0 { None } else { Some { value: a[0] } }
+}
+```
+
+Records, sum types and functions take type parameters. The checker expands
+each generic definition into one concrete copy per set of type arguments it is
+used at (`first<Int>`, `first<Bool>`) and verifies every copy, so nothing is
+assumed about `T` that is not true of the type it stands for. Type arguments
+are never written at a call or a constructor: they are worked out from the
+arguments, or from the type the surroundings expect, which is how a bare
+`None` gets its type. Where neither settles it, the checker asks for a type
+annotation.
+
+Three consequences of expanding by copy:
+
+- A generic body is also type-checked once with `T` unknown, so `x + 1` on a
+  `T` is rejected even if the function is only ever used at `Int`.
+- A contract is proven separately at each type. One that compares values with
+  `==` proves at `Int` and does not prove at `F64`, where the prover knows
+  nothing about values. Using such a function at `F64` fails the check at
+  the `proven` level.
+- A generic function that nothing uses is verified with `Int` standing for
+  each type parameter.
+
+Lengths are not tracked inside a type argument: `Option<Array<Int, 3>>` is
+`Option<Array<Int>>`.
+
 ### Floating-point numbers
 
 `F64` values are opaque to the prover. It proves shapes, bounds and effects for
@@ -232,7 +271,7 @@ specification. It uses a module-specific `TransferResult` type in place of
 ### Strictness levels
 
 - `strict` and `proven`: an unproven obligation fails the build. The two levels
-  behave the same in 0.7, because there is no proof language yet.
+  behave the same in 0.8, because there is no proof language yet.
 - `checked`: an unproven obligation is kept as a runtime check, and the function
   must declare the `abort` effect. A contract with a confirmed counterexample is
   rejected at every level.
@@ -246,10 +285,10 @@ unambiguous:
   the name before them.
 - A function body's `{` starts a new line.
 
-## Not in 0.7
+## Not in 0.8
 
-Type parameters (so no `Option<T>` or `Result<T, E>`); size parameters on sum
-types; general traits; indexing defined by an impl; slices;
+Size parameters on sum types; type parameters on aliases and operators;
+bounds on type parameters; general traits; indexing defined by an impl; slices;
 conversion from `F64` to `Int`; recursive types; text; `for` loops;
 assignment to a single field; ownership, regions and the `allocates`
 clause; traits; concurrency; effect handlers; supplied proofs; the code store;
@@ -277,6 +316,8 @@ From `scripts/bench.sh` on the seventeen example modules (15 runs each, one mach
 | `vectors_bug` (six planted bugs) | 70 | 64 | 0 | 6 | 45 ms |
 | `matrix_bug` (five planted bugs) | 52 | 47 | 0 | 5 | 123 ms |
 | `contents_bug` (seven planted bugs) | 39 | 32 | 0 | 7 | 32 ms |
+| `generics` | 47 | 47 | 0 | 0 | 32 ms |
+| `generics_bug` (five planted bugs) | 16 | 11 | 0 | 5 | 19 ms |
 | `undefined_bug` (four clauses with no value) | 27 | 23 | 0 | 4 | 18 ms |
 | `guide_patterns` | 78 | 78 | 0 | 0 | 35 ms |
 | `checked` | 9 | 8 | 1 | 0 | 2,017 ms |
@@ -316,21 +357,25 @@ The checker has no Rust dependencies outside the standard library.
 | --- | --- |
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Source text to syntax tree |
 | `src/ctx.rs` | Lookup tables for functions, types and variants |
+| `src/generic.rs` | Expanding generic types and functions into concrete copies |
 | `src/verify.rs` | Type and effect checking, proof obligations, strictness policy |
 | `src/smt.rs` | Running the solver and reading its answers |
 | `src/interp.rs` | Interpreter for examples and counterexample replay |
 | `src/main.rs` | Command line and output formats |
-| `examples/` | Example modules, including seven that are meant to fail |
+| `examples/` | Example modules, including nine that are meant to fail |
 | `tests/` | End-to-end tests over the examples |
 | `docs/guide.md` | A guide to writing Attesa, for an author new to the language |
 | `eval/` | The AI-author test: tasks, harness and results |
 
 ## Next steps
 
-1. A harder AI-author test: properties of array contents, modules of several
-   functions, and bugs to find in existing code, run with more than one model.
-2. Type parameters, so `Option`, `Result` and generic containers can be
-   written. This needs the type checker to work from the expected type.
-3. Calling existing numerical libraries through trusted interop, with shapes
+1. A third AI-author test, once the harness keeps reference solutions out of
+   the authors' reach and records their commands independently. See
+   `eval/RESULTS-hard.md`.
+2. A proof obligation for every array read inside a contract, replacing the
+   testing that E0407 relies on today.
+3. A decision on `==` for `F64`, which currently stops generic contracts from
+   proving at float types.
+4. Calling existing numerical libraries through trusted interop, with shapes
    proven at the boundary.
-4. Incremental checking with cached results per definition.
+5. Incremental checking with cached results per definition.

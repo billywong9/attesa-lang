@@ -1,4 +1,4 @@
-# Writing Attesa: a guide to the prototype (version 0.7)
+# Writing Attesa: a guide to the prototype (version 0.8)
 
 Attesa is a language in which every function states a contract and a checker
 proves the body against it. This guide covers what the prototype checker
@@ -157,6 +157,57 @@ type Table<n: Size> = {
   values: Array<Int, n>,
 } where self.count == n
 ```
+
+### Type parameters
+
+A record, a sum type or a function can be written once for any type:
+
+```
+type Option<T> =
+  | Some { value: T }
+  | None
+
+type Pair<A, B> = {
+  first: A,
+  second: B,
+}
+
+pub fn unwrap_or<T>(o: Option<T>, fallback: T) -> T
+  ensures: match o {
+             Some { value } => result == value,
+             None => result == fallback,
+           }
+{
+  match o {
+    Some { value } => value,
+    None => fallback,
+  }
+}
+
+pub fn first<T, n: Size>(a: Array<T, n>) -> Option<T>
+```
+
+- Type parameters start with a capital letter and come before any size
+  parameters: `<T, n: Size>`.
+- Where a type is written, give the type arguments: `Option<Int>`,
+  `Pair<Int, Bool>`, `Option<Option<Int>>`. `Option` alone is an error.
+- Where a value is built or a function is called, never write them:
+  `Some { value: 3 }`, `unwrap_or(o, 0)`. The checker works them out from
+  the arguments.
+- A value that does not show its own type takes it from its surroundings:
+  `None` is an `Option<Int>` when it is returned from a function that
+  returns one, assigned to a variable of that type, passed where one is
+  expected, compared with one using `==`, or is the other branch of an `if`
+  that produces one.
+- If nothing settles the type, the checker says so. Add an annotation:
+  `var best: Option<Int> = None`.
+- All a generic function may do with a value of type `T` is pass it on, store
+  it and compare it with `==`. Arithmetic on a `T` is a type error.
+- The checker makes one copy of a generic function for each type it is used
+  at and verifies each copy. Its report names them: `unwrap_or<Int>`.
+- A contract that uses `==` on a `T` cannot be proven when `T` is `F64`.
+- Lengths are not tracked inside a type argument: `Option<Array<Int, 3>>` is
+  the same type as `Option<Array<Int>>`.
 
 ## 4. Functions
 
@@ -525,5 +576,5 @@ A contract with a confirmed counterexample fails at every level.
 ## 9. Not in the language
 
 Strings; `for` loops; `return`, `break` and `continue`; tuples; closures;
-type parameters such as `Option<T>`; methods; mutually recursive functions;
+methods; bounds on type parameters; type arguments written at a call; mutually recursive functions;
 recursive types; converting an `F64` to an `Int`.

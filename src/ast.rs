@@ -11,6 +11,10 @@ pub enum Ty {
     Named(String),
     /// A type alias applied to size arguments, such as `Vector<n>`.
     App(String, Vec<Expr>),
+    /// A generic type applied to type arguments, such as `Option<Int>`, with
+    /// any size arguments after them. It exists only until generics are
+    /// expanded: the checker itself never sees one.
+    Inst(String, Vec<Ty>, Vec<Expr>),
     /// `Array<T>` or `Array<T, n>`: elements and an optional length.
     Array(Box<Ty>, Option<Box<Expr>>),
     /// The type of a statement: a loop, an assignment, an `if` with no value.
@@ -22,15 +26,56 @@ pub fn ty_name(t: &Ty) -> String {
         Ty::Int => "Int".into(),
         Ty::Bool => "Bool".into(),
         Ty::Float => "F64".into(),
-        Ty::Named(n) => n.clone(),
+        Ty::Named(n) => show_name(n),
         Ty::App(n, args) => {
             let a: Vec<String> = args.iter().map(fmt_expr).collect();
+            match show_name(n).strip_suffix('>') {
+                // An instance of a generic type that also takes sizes.
+                Some(open) => format!("{}, {}>", open, a.join(", ")),
+                None => format!("{}<{}>", n, a.join(", ")),
+            }
+        }
+        Ty::Inst(n, targs, sizes) => {
+            let mut a: Vec<String> = targs.iter().map(ty_name).collect();
+            a.extend(sizes.iter().map(fmt_expr));
             format!("{}<{}>", n, a.join(", "))
         }
         Ty::Array(e, Some(n)) => format!("Array<{}, {}>", ty_name(e), fmt_expr(n)),
         Ty::Array(e, None) => format!("Array<{}>", ty_name(e)),
         Ty::Unit => "no value".into(),
     }
+}
+
+/// The name of an instance of a generic type or function as a reader should
+/// see it. Inside the checker the type arguments are joined by '&', which is
+/// safe in a solver symbol: `Pair<Int&Bool>` is shown as `Pair<Int, Bool>`.
+pub fn show_name(n: &str) -> String {
+    n.replace('&', ", ")
+}
+
+/// A constructor or function name without the type arguments that expanding
+/// generics attached to it: `Some<Int>` is written `Some` in source.
+pub fn bare_name(n: &str) -> &str {
+    match n.find('<') {
+        Some(i) => &n[..i],
+        None => n,
+    }
+}
+
+/// The internal name of a generic type or function at given type arguments.
+pub fn inst_name(generic: &str, args: &[Ty]) -> String {
+    fn arg(t: &Ty) -> String {
+        match t {
+            Ty::Int => "Int".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Float => "F64".into(),
+            Ty::Named(n) => n.clone(),
+            Ty::Array(e, _) => format!("Array<{}>", arg(e)),
+            _ => "?".into(),
+        }
+    }
+    let a: Vec<String> = args.iter().map(arg).collect();
+    format!("{}<{}>", generic, a.join("&"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,6 +203,58 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// Like `walk`, but each expression may be changed in place. A node is
+/// visited before the nodes inside it.
+pub fn walk_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    f(e);
+    match e {
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Var(_) | Expr::Unit => {}
+        Expr::Unary(_, a) | Expr::Field(a, _) => walk_mut(a, f),
+        Expr::ArrayLit(items, _) => items.iter_mut().for_each(|a| walk_mut(a, f)),
+        Expr::Quant(_, _, lo, hi, body) => {
+            walk_mut(lo, f);
+            walk_mut(hi, f);
+            walk_mut(body, f);
+        }
+        Expr::AssignIndex(_, idxs, v, rest, _) => {
+            idxs.iter_mut().for_each(|a| walk_mut(a, f));
+            walk_mut(v, f);
+            walk_mut(rest, f);
+        }
+        Expr::Binary(_, a, b) | Expr::Seq(a, b) | Expr::Index(a, b, _) => {
+            walk_mut(a, f);
+            walk_mut(b, f);
+        }
+        Expr::Call(_, args, _) => args.iter_mut().for_each(|a| walk_mut(a, f)),
+        Expr::If(c, t, el) => {
+            walk_mut(c, f);
+            walk_mut(t, f);
+            walk_mut(el, f);
+        }
+        Expr::Let(_, _, v, rest) | Expr::VarDecl(_, _, v, rest) | Expr::Assign(_, v, rest, _) => {
+            walk_mut(v, f);
+            walk_mut(rest, f);
+        }
+        Expr::Record(_, inits, _) => inits.iter_mut().for_each(|(_, e)| walk_mut(e, f)),
+        Expr::With(a, ups, _) => {
+            walk_mut(a, f);
+            ups.iter_mut().for_each(|(_, e)| walk_mut(e, f));
+        }
+        Expr::Match(s, arms) => {
+            walk_mut(s, f);
+            arms.iter_mut().for_each(|arm| walk_mut(&mut arm.body, f));
+        }
+        Expr::While(w) => {
+            walk_mut(&mut w.cond, f);
+            w.invariants.iter_mut().for_each(|c| walk_mut(&mut c.expr, f));
+            if let Some(d) = &mut w.decreases {
+                walk_mut(d, f);
+            }
+            walk_mut(&mut w.body, f);
+        }
+    }
+}
+
 /// Names assigned anywhere inside an expression.
 pub fn assigned(e: &Expr) -> Vec<String> {
     let mut out = vec![];
@@ -214,6 +311,9 @@ pub struct TypeDef {
     pub name: String,
     /// Size parameters, as in `type Vector<n: Size> = ...`.
     pub params: Vec<String>,
+    /// Type parameters, as in `type Option<T> = ...`. They come before any
+    /// size parameters.
+    pub tparams: Vec<String>,
     pub kind: TypeKind,
     pub pred: Option<Expr>,
     pub line: usize,
@@ -234,6 +334,8 @@ pub struct FnDef {
     /// Size parameters, as in `fn dot<n: Size>(...)`. Their values are worked
     /// out from the lengths of the arguments at each call.
     pub size_params: Vec<String>,
+    /// Type parameters, as in `fn first<T, n: Size>(...)`.
+    pub type_params: Vec<String>,
     pub params: Vec<(String, Ty)>,
     pub ret: Ty,
     pub intent: Option<String>,
@@ -300,7 +402,7 @@ pub fn fmt_expr(e: &Expr) -> String {
         Expr::Int(n) => n.to_string(),
         Expr::Float(x) => format!("{:?}", x),
         Expr::Bool(b) => b.to_string(),
-        Expr::Var(n) => n.clone(),
+        Expr::Var(n) => bare_name(n).to_string(),
         Expr::ArrayLit(items, _) => {
             let a: Vec<String> = items.iter().map(fmt_expr).collect();
             format!("[{}]", a.join(", "))
@@ -323,7 +425,7 @@ pub fn fmt_expr(e: &Expr) -> String {
         Expr::Binary(op, a, b) => format!("{} {} {}", fmt_atom(a), op_text(*op), fmt_atom(b)),
         Expr::Call(n, args, _) => {
             let a: Vec<String> = args.iter().map(fmt_expr).collect();
-            format!("{}({})", n, a.join(", "))
+            format!("{}({})", bare_name(n), a.join(", "))
         }
         Expr::If(c, t, el) => {
             format!("if {} {{ {} }} else {{ {} }}", fmt_expr(c), fmt_expr(t), fmt_expr(el))
@@ -331,9 +433,9 @@ pub fn fmt_expr(e: &Expr) -> String {
         Expr::Let(n, _, v, rest) => format!("let {} = {} {}", n, fmt_expr(v), fmt_expr(rest)),
         Expr::Record(n, fields, _) => {
             if fields.is_empty() {
-                n.clone()
+                bare_name(n).to_string()
             } else {
-                format!("{} {{ {} }}", n, fmt_inits(fields))
+                format!("{} {{ {} }}", bare_name(n), fmt_inits(fields))
             }
         }
         Expr::Field(a, f) => format!("{}.{}", fmt_atom(a), f),
@@ -362,8 +464,9 @@ pub fn fmt_pattern(p: &Pattern) -> String {
     match p {
         Pattern::Wildcard => "_".into(),
         Pattern::Variant(n, binds) => {
+            let n = bare_name(n);
             if binds.is_empty() {
-                n.clone()
+                n.to_string()
             } else {
                 let b: Vec<String> = binds
                     .iter()
@@ -449,6 +552,11 @@ pub fn subst_ty(t: &Ty, map: &HashMap<String, Expr>) -> Ty {
             s.as_ref().map(|x| Box::new(subst_expr(x, map))),
         ),
         Ty::App(n, args) => Ty::App(n.clone(), args.iter().map(|a| subst_expr(a, map)).collect()),
+        Ty::Inst(n, targs, sizes) => Ty::Inst(
+            n.clone(),
+            targs.iter().map(|a| subst_ty(a, map)).collect(),
+            sizes.iter().map(|a| subst_expr(a, map)).collect(),
+        ),
         _ => t.clone(),
     }
 }

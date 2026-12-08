@@ -106,7 +106,7 @@ fn sort(ctx: &Ctx, t: &Ty) -> String {
         Ty::Float => "F64".into(),
         // Statements have no value, so this sort is never used in a formula.
         Ty::Unit => "Bool".into(),
-        Ty::App(..) => "Int".into(),
+        Ty::App(..) | Ty::Inst(..) => "Int".into(),
         Ty::Array(e, _) => {
             let es = sort(ctx, &e);
             let name = format!("A_{}", es);
@@ -190,7 +190,7 @@ fn float_lit(ctx: &Ctx, x: f64) -> String {
 fn plain(ctx: &Ctx, t: &Ty) -> bool {
     match ctx.base(t) {
         Ty::Int | Ty::Bool => true,
-        Ty::Float | Ty::Array(..) | Ty::Unit | Ty::App(..) => false,
+        Ty::Float | Ty::Array(..) | Ty::Unit | Ty::App(..) | Ty::Inst(..) => false,
         Ty::Named(n) => match ctx.types.get(&n).map(|td| &td.kind) {
             Some(TypeKind::Record(fs)) => fs.iter().all(|(_, t)| plain(ctx, t)),
             Some(TypeKind::Sum(vs)) => {
@@ -236,7 +236,7 @@ fn array_at(data: &S, i: i128) -> Option<&S> {
 /// Turn a solver value into an interpreter value of the given type.
 fn val_from_s(ctx: &Ctx, ty: &Ty, s: &S) -> Option<Val> {
     match ctx.base(ty) {
-        Ty::Unit | Ty::App(..) => None,
+        Ty::Unit | Ty::App(..) | Ty::Inst(..) => None,
         // Float values are opaque to the prover, so any number will do for a replay.
         Ty::Float => Some(Val::Float(0.0)),
         Ty::Array(e, _) => {
@@ -321,7 +321,151 @@ fn want(found: &Ty, expected: &Ty, what: &str) -> Result<(), String> {
 }
 
 pub fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> {
-    infer_m(e, tenv, &HashSet::new(), ctx)
+    infer_m(e, tenv, &HashSet::new(), ctx, None)
+}
+
+/// Infer the type of an expression used for its value, given the type its
+/// surroundings expect. The expectation is only a hint: it settles what
+/// cannot be worked out from the expression alone, such as the type of
+/// `None`, and the caller still compares the result with what it needs.
+fn infer_x(
+    e: &Expr,
+    tenv: &HashMap<String, Ty>,
+    ctx: &Ctx,
+    exp: Option<&Ty>,
+) -> Result<Ty, String> {
+    infer_m(e, tenv, &HashSet::new(), ctx, exp)
+}
+
+/// For `Name { ... }` or a bare variant name that belongs to a generic type:
+/// the expanded constructor name to use, worked out from the expected type
+/// or from the fields given.
+fn generic_ctor(
+    e: &Expr,
+    name: &str,
+    inits: &[(String, Expr)],
+    tenv: &HashMap<String, Ty>,
+    ctx: &Ctx,
+    exp: Option<&Ty>,
+) -> Result<Option<String>, String> {
+    let g = match ctx.gen {
+        Some(g) => g,
+        None => return Ok(None),
+    };
+    let (gt, decl) = match g.ctor_fields(name) {
+        Some(x) => x,
+        None => return Ok(None),
+    };
+    let from_exp = match exp {
+        Some(Ty::Named(i)) => match g.instances.get(i) {
+            Some((g0, _)) if *g0 == gt.name && ctx.types.contains_key(i) => Some(i.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let inst = match from_exp {
+        Some(i) => i,
+        None => {
+            let mut bind = HashMap::new();
+            for (f, v) in inits {
+                let fty = match decl.iter().find(|(n, _)| n == f) {
+                    Some((_, t)) => t,
+                    None => return Err(format!("'{}' has no field '{}'", name, f)),
+                };
+                if let Ok(tv) = infer(v, tenv, ctx) {
+                    g.unify(fty, &tv, &gt.tparams, &mut bind);
+                }
+            }
+            let mut args = vec![];
+            for p in &gt.tparams {
+                match bind.get(p) {
+                    Some(t) => args.push(t.clone()),
+                    None => {
+                        return Err(format!(
+                            "the type of '{}' cannot be worked out here: it depends on type parameter '{}' of {}, so give the value a type, as in 'let x: {}<...> = ...'",
+                            name, p, gt.name, gt.name
+                        ))
+                    }
+                }
+            }
+            let iname = inst_name(&gt.name, &args);
+            if !ctx.types.contains_key(&iname) {
+                g.request(false, &gt.name, &args);
+                return Err(crate::generic::PENDING.into());
+            }
+            iname
+        }
+    };
+    let lit = format!("{}{}", name, &inst[gt.name.len()..]);
+    g.note(e, &lit);
+    Ok(Some(lit))
+}
+
+/// A call to a generic function: works out the type arguments from the
+/// arguments and the expected result, and returns the expanded function's
+/// name. The caller then checks the call against that function as usual.
+fn generic_call(
+    e: &Expr,
+    name: &str,
+    args: &[Expr],
+    tenv: &HashMap<String, Ty>,
+    ctx: &Ctx,
+    exp: Option<&Ty>,
+) -> Result<Option<String>, String> {
+    let g = match ctx.gen {
+        Some(g) => g,
+        None => return Ok(None),
+    };
+    let gf = match g.fns.get(name) {
+        Some(f) => f,
+        None => return Ok(None),
+    };
+    if gf.params.len() != args.len() {
+        return Err(format!(
+            "'{}' takes {} argument(s), {} given",
+            name,
+            gf.params.len(),
+            args.len()
+        ));
+    }
+    let mut bind = HashMap::new();
+    let mut later = vec![];
+    for (a, (_, pt)) in args.iter().zip(&gf.params) {
+        match infer(a, tenv, ctx) {
+            Ok(ta) => g.unify(pt, &ta, &gf.type_params, &mut bind),
+            Err(_) => later.push((a, pt)),
+        }
+    }
+    if let Some(x) = exp {
+        g.unify(&gf.ret, x, &gf.type_params, &mut bind);
+    }
+    for (a, pt) in later {
+        // This argument needs to be told its type, such as a bare `None`.
+        let ta = match g.close(pt, &gf.type_params, &bind, ctx) {
+            Some(want) => infer_x(a, tenv, ctx, Some(&want))?,
+            None => infer(a, tenv, ctx)?,
+        };
+        g.unify(pt, &ta, &gf.type_params, &mut bind);
+    }
+    let mut targs = vec![];
+    for p in &gf.type_params {
+        match bind.get(p) {
+            Some(t) => targs.push(t.clone()),
+            None => {
+                return Err(format!(
+                    "type parameter '{}' of '{}' cannot be worked out at this call: give the result a type, as in 'let x: ... = {}(...)'",
+                    p, name, name
+                ))
+            }
+        }
+    }
+    let iname = inst_name(name, &targs);
+    if !ctx.fns.contains_key(&iname) {
+        g.request(true, name, &targs);
+        return Err(crate::generic::PENDING.into());
+    }
+    g.note(e, &iname);
+    Ok(Some(iname))
 }
 
 /// The trait and sign of an operator that an impl may define.
@@ -351,6 +495,7 @@ fn infer_m(
     tenv: &HashMap<String, Ty>,
     mset: &HashSet<String>,
     ctx: &Ctx,
+    exp: Option<&Ty>,
 ) -> Result<Ty, String> {
     Ok(match e {
         Expr::Quant(_, v, lo, hi, body) => {
@@ -364,14 +509,18 @@ fn infer_m(
         }
         Expr::Float(_) => Ty::Float,
         Expr::ArrayLit(items, _) => {
+            let elem_exp = match exp {
+                Some(Ty::Array(e, _)) => Some(&**e),
+                _ => None,
+            };
             let first = match items.first() {
-                Some(x) => infer(x, tenv, ctx)?,
+                Some(x) => infer_x(x, tenv, ctx, elem_exp)?,
                 None => {
                     return Err("an empty array literal has no element type: use fill(0, value)".into())
                 }
             };
             for it in &items[1..] {
-                let t = infer(it, tenv, ctx)?;
+                let t = infer_x(it, tenv, ctx, Some(&first))?;
                 if t != first {
                     return Err(format!(
                         "array elements differ: {} and {}",
@@ -410,7 +559,7 @@ fn infer_m(
                     }
                 };
             }
-            let tv = infer(v, tenv, ctx)?;
+            let tv = infer_x(v, tenv, ctx, Some(&t))?;
             if tv != t {
                 return Err(format!(
                     "this element is {} but is assigned {}",
@@ -418,17 +567,20 @@ fn infer_m(
                     ty_name(&tv)
                 ));
             }
-            infer_m(rest, tenv, mset, ctx)?
+            infer_m(rest, tenv, mset, ctx, exp)?
         }
         Expr::Unit => Ty::Unit,
         Expr::VarDecl(n, ann, v, rest) => {
             unused_name(tenv, n)?;
-            let tv = infer(v, tenv, ctx)?;
+            let declared = match ann {
+                Some(a) => Some(known(ctx, a, tenv)?),
+                None => None,
+            };
+            let tv = infer_x(v, tenv, ctx, declared.as_ref())?;
             if tv == Ty::Unit {
                 return Err(format!("'{}' is given no value", n));
             }
-            if let Some(a) = ann {
-                let ba = known(ctx, a, tenv)?;
+            if let (Some(a), Some(ba)) = (ann, declared) {
                 if ba != tv {
                     return Err(format!(
                         "'{}' is declared {} but its value is {}",
@@ -442,7 +594,7 @@ fn infer_m(
             env2.insert(n.clone(), tv);
             let mut m2 = mset.clone();
             m2.insert(n.clone());
-            infer_m(rest, &env2, &m2, ctx)?
+            infer_m(rest, &env2, &m2, ctx, exp)?
         }
         Expr::Assign(n, v, rest, _) => {
             let tvar = match tenv.get(n) {
@@ -455,7 +607,7 @@ fn infer_m(
                     n
                 ));
             }
-            let tv = infer(v, tenv, ctx)?;
+            let tv = infer_x(v, tenv, ctx, Some(&tvar))?;
             if tv != tvar {
                 return Err(format!(
                     "'{}' is {} but is assigned {}",
@@ -464,17 +616,17 @@ fn infer_m(
                     ty_name(&tv)
                 ));
             }
-            infer_m(rest, tenv, mset, ctx)?
+            infer_m(rest, tenv, mset, ctx, exp)?
         }
         Expr::Seq(first, rest) => {
-            let tf = infer_m(first, tenv, mset, ctx)?;
+            let tf = infer_m(first, tenv, mset, ctx, None)?;
             if tf != Ty::Unit {
                 return Err(format!(
                     "the value of '{}' is never used; only the last line of a block may be a value",
                     fmt_expr(first)
                 ));
             }
-            infer_m(rest, tenv, mset, ctx)?
+            infer_m(rest, tenv, mset, ctx, exp)?
         }
         Expr::While(w) => {
             want(&infer(&w.cond, tenv, ctx)?, &Ty::Bool, "a 'while' condition")?;
@@ -484,7 +636,7 @@ fn infer_m(
             if let Some(d) = &w.decreases {
                 want(&infer(d, tenv, ctx)?, &Ty::Int, "a decreases measure")?;
             }
-            let tb = infer_m(&w.body, tenv, mset, ctx)?;
+            let tb = infer_m(&w.body, tenv, mset, ctx, None)?;
             if tb != Ty::Unit {
                 return Err("a loop body cannot end with a value".into());
             }
@@ -506,7 +658,19 @@ fn infer_m(
                     }
                     Ty::Named(td.name.clone())
                 }
-                None => return Err(format!("unknown name '{}'", n)),
+                None => match generic_ctor(e, n, &[], tenv, ctx, exp)? {
+                    Some(lit) => match ctx.variants.get(&lit) {
+                        Some((td, i))
+                            if matches!(&td.kind, TypeKind::Sum(vs) if vs[*i].fields.is_empty()) =>
+                        {
+                            Ty::Named(td.name.clone())
+                        }
+                        _ => {
+                            return Err(format!("'{}' has fields: write {} {{ ... }}", n, n))
+                        }
+                    },
+                    None => return Err(format!("unknown name '{}'", n)),
+                },
             },
         },
         Expr::Unary(UnOp::Neg, a) => {
@@ -535,8 +699,29 @@ fn infer_m(
             Ty::Bool
         }
         Expr::Binary(op, a, b) => {
-            let ta = infer(a, tenv, ctx)?;
-            let tb = infer(b, tenv, ctx)?;
+            let (ta, tb) = if matches!(op, BinOp::Eq | BinOp::Ne) {
+                // Either side may need the other to settle its type, as in
+                // `result == None`.
+                match infer(a, tenv, ctx) {
+                    Ok(ta) => {
+                        let tb = infer_x(b, tenv, ctx, Some(&ta))?;
+                        if ta != tb {
+                            match infer_x(a, tenv, ctx, Some(&tb)) {
+                                Ok(t2) => (t2, tb),
+                                Err(_) => (ta, tb),
+                            }
+                        } else {
+                            (ta, tb)
+                        }
+                    }
+                    Err(ea) => match infer(b, tenv, ctx) {
+                        Ok(tb) => (infer_x(a, tenv, ctx, Some(&tb))?, tb),
+                        Err(_) => return Err(ea),
+                    },
+                }
+            } else {
+                (infer(a, tenv, ctx)?, infer(b, tenv, ctx)?)
+            };
             let number = |t: &Ty| *t == Ty::Int || *t == Ty::Float;
             if let (Some((tr, sign)), false) = (op_trait(*op), number(&ta) && number(&tb)) {
                 return match ctx.ops.get(&op_key(tr, &ta, Some(&tb))) {
@@ -621,13 +806,19 @@ fn infer_m(
                 return Err("'fill' takes a count and a value".into());
             }
             want(&infer(&args[0], tenv, ctx)?, &Ty::Int, "the count given to 'fill'")?;
-            let tv = infer(&args[1], tenv, ctx)?;
+            let elem_exp = match exp {
+                Some(Ty::Array(e, _)) => Some(&**e),
+                _ => None,
+            };
+            let tv = infer_x(&args[1], tenv, ctx, elem_exp)?;
             if tv == Ty::Unit {
                 return Err("'fill' needs a value".into());
             }
             Ty::Array(Box::new(tv), None)
         }
         Expr::Call(name, args, _) => {
+            let expanded = generic_call(e, name, args, tenv, ctx, exp)?;
+            let name = expanded.as_ref().unwrap_or(name);
             let f = match ctx.fns.get(name) {
                 Some(f) => *f,
                 None => return Err(format!("unknown function '{}'", name)),
@@ -641,13 +832,13 @@ fn infer_m(
                 ));
             }
             for (a, (pn, pt)) in args.iter().zip(&f.params) {
-                let ta = infer(a, tenv, ctx)?;
                 let expected = ctx.base(pt);
+                let ta = infer_x(a, tenv, ctx, Some(&expected))?;
                 if ta != expected {
                     return Err(format!(
                         "argument '{}' of '{}' must be {}, found {}",
                         pn,
-                        name,
+                        bare_name(name),
                         ty_name(&expected),
                         ty_name(&ta)
                     ));
@@ -657,8 +848,22 @@ fn infer_m(
         }
         Expr::If(c, t, el) => {
             want(&infer(c, tenv, ctx)?, &Ty::Bool, "an 'if' condition")?;
-            let tt = infer_m(t, tenv, mset, ctx)?;
-            let te = infer_m(el, tenv, mset, ctx)?;
+            // A branch that cannot settle its own type takes the other's.
+            let (tt, te) = match infer_m(t, tenv, mset, ctx, exp) {
+                Ok(tt) => {
+                    let te = infer_m(el, tenv, mset, ctx, exp.or(Some(&tt)))?;
+                    (tt, te)
+                }
+                Err(e1) => {
+                    if exp.is_some() {
+                        return Err(e1);
+                    }
+                    match infer_m(el, tenv, mset, ctx, None) {
+                        Ok(te) => (infer_m(t, tenv, mset, ctx, Some(&te))?, te),
+                        Err(_) => return Err(e1),
+                    }
+                }
+            };
             if tt != te {
                 return Err(format!(
                     "the branches of 'if' differ: {} and {}",
@@ -670,12 +875,15 @@ fn infer_m(
         }
         Expr::Let(n, ann, v, rest) => {
             unused_name(tenv, n)?;
-            let tv = infer(v, tenv, ctx)?;
+            let declared = match ann {
+                Some(a) => Some(known(ctx, a, tenv)?),
+                None => None,
+            };
+            let tv = infer_x(v, tenv, ctx, declared.as_ref())?;
             if tv == Ty::Unit {
                 return Err(format!("'{}' is given no value", n));
             }
-            if let Some(a) = ann {
-                let ba = known(ctx, a, tenv)?;
+            if let (Some(a), Some(ba)) = (ann, declared) {
                 if ba != tv {
                     return Err(format!(
                         "'{}' is declared {} but its value is {}",
@@ -687,9 +895,14 @@ fn infer_m(
             }
             let mut env2 = tenv.clone();
             env2.insert(n.clone(), tv);
-            infer_m(rest, &env2, mset, ctx)?
+            infer_m(rest, &env2, mset, ctx, exp)?
         }
         Expr::Record(name, inits, _) => {
+            let expanded = match ctx.literal_fields(name) {
+                Some(_) => None,
+                None => generic_ctor(e, name, inits, tenv, ctx, exp)?,
+            };
+            let name = expanded.as_ref().unwrap_or(name);
             let (owner, decl, _) = match ctx.literal_fields(name) {
                 Some(x) => x,
                 None => return Err(format!("'{}' is not a record type or a variant", name)),
@@ -702,12 +915,12 @@ fn infer_m(
                 if inits.iter().filter(|(n, _)| n == f).count() > 1 {
                     return Err(format!("field '{}' is given twice", f));
                 }
-                let te = infer(e, tenv, ctx)?;
+                let te = infer_x(e, tenv, ctx, Some(&fty))?;
                 if te != fty {
                     return Err(format!(
                         "field '{}' of '{}' must be {}, found {}",
                         f,
-                        name,
+                        bare_name(name),
                         ty_name(&fty),
                         ty_name(&te)
                     ));
@@ -742,7 +955,7 @@ fn infer_m(
                     Some((_, t)) => ctx.base(t),
                     None => return Err(format!("{} has no field '{}'", ty_name(&ta), f)),
                 };
-                let te = infer(e, tenv, ctx)?;
+                let te = infer_x(e, tenv, ctx, Some(&fty))?;
                 if te != fty {
                     return Err(format!(
                         "field '{}' must be {}, found {}",
@@ -776,12 +989,24 @@ fn infer_m(
                 match &arm.pat {
                     Pattern::Wildcard => wildcard = true,
                     Pattern::Variant(vn, binds) => {
-                        let i = match vs.iter().position(|v| &v.name == vn) {
+                        // In source, a variant of a generic type is written
+                        // without its type arguments.
+                        let i = match vs
+                            .iter()
+                            .position(|v| &v.name == vn || (v.name.contains('<') && bare_name(&v.name) == vn))
+                        {
                             Some(i) => i,
                             None => {
-                                return Err(format!("'{}' is not a variant of {}", vn, td.name))
+                                return Err(format!(
+                                    "'{}' is not a variant of {}",
+                                    vn,
+                                    show_name(&td.name)
+                                ))
                             }
                         };
+                        if let (Some(g), true) = (ctx.gen, &vs[i].name != vn) {
+                            g.note(arm, &vs[i].name);
+                        }
                         if seen[i] {
                             return Err(format!("variant '{}' is matched twice", vn));
                         }
@@ -799,7 +1024,7 @@ fn infer_m(
                         }
                     }
                 }
-                let tb = infer(&arm.body, &env2, ctx)?;
+                let tb = infer_x(&arm.body, &env2, ctx, exp.or(out.as_ref()))?;
                 match &out {
                     None => out = Some(tb),
                     Some(o) => {
@@ -840,6 +1065,9 @@ fn infer_m(
 fn known(ctx: &Ctx, t: &Ty, tenv: &HashMap<String, Ty>) -> Result<Ty, String> {
     match t {
         Ty::Int | Ty::Bool | Ty::Float | Ty::Unit => {}
+        Ty::Inst(n, ..) => {
+            return Err(format!("'{}' with type arguments cannot be used here", n))
+        }
         Ty::Named(n) => match ctx.types.get(n) {
             None => return Err(format!("unknown type '{}'", n)),
             Some(td) if !td.params.is_empty() => {
@@ -954,7 +1182,13 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
         walk(b, &mut |x| {
             if let Expr::Call(n, _, _) = x {
                 let builtin = n == "len" || n == "fill" || n == "float";
-                let is_spec = ctx.fns.get(n).map(|g| g.is_spec).unwrap_or(false);
+                let generic_spec = ctx
+                    .gen
+                    .and_then(|g| g.fns.get(n))
+                    .map(|g| g.is_spec)
+                    .unwrap_or(false);
+                let is_spec =
+                    generic_spec || ctx.fns.get(n).map(|g| g.is_spec).unwrap_or(false);
                 if !builtin && !is_spec && bad.is_none() {
                     bad = Some(n.clone());
                 }
@@ -1006,7 +1240,7 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
         want(&infer(d, &tenv, ctx)?, &Ty::Int, "a decreases measure")?;
     }
     if let Some(b) = &f.body {
-        let tb = infer(b, &tenv, ctx)?;
+        let tb = infer_x(b, &tenv, ctx, Some(&ret))?;
         if tb != ret {
             return Err(format!(
                 "the body produces {} but the function returns {}",
@@ -2421,7 +2655,7 @@ fn gen_val(
         Ty::Int => Some(Val::Int([0, 1, -1, 2, 5, 3][seed % 6])),
         Ty::Bool => Some(Val::Bool(seed % 2 == 0)),
         Ty::Float => Some(Val::Float([0.0, 1.0, -2.5][seed % 3])),
-        Ty::Unit => None,
+        Ty::Unit | Ty::Inst(..) => None,
         Ty::App(n, args) => {
             if let Some(t) = ctx.expand(n, args) {
                 return gen_val(ctx, it, &t, sizes, seed);

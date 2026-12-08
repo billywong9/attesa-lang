@@ -33,12 +33,12 @@ pub fn val_text(v: &Val) -> String {
             let parts: Vec<String> = items.iter().map(val_text).collect();
             format!("[{}]", parts.join(", "))
         }
-        Val::Record(n, fs) => format!("{} {{ {} }}", n, fields(fs)),
+        Val::Record(n, fs) => format!("{} {{ {} }}", bare_name(n), fields(fs)),
         Val::Variant(n, fs) => {
             if fs.is_empty() {
-                n.clone()
+                bare_name(n).to_string()
             } else {
-                format!("{} {{ {} }}", n, fields(fs))
+                format!("{} {{ {} }}", bare_name(n), fields(fs))
             }
         }
     }

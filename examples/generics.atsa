@@ -1,0 +1,167 @@
+module generics
+// Generic types and functions. Each is expanded into one concrete copy per
+// set of type arguments it is used at, and every copy is verified.
+
+type Option<T> =
+  | Some { value: T }
+  | None
+
+type Pair<A, B> = {
+  first: A,
+  second: B,
+}
+
+pub fn unwrap_or<T>(o: Option<T>, fallback: T) -> T
+  intent:  "The value inside, or the fallback when there is none."
+  effects: none
+  ensures: match o {
+             Some { value } => result == value,
+             None => result == fallback,
+           }
+  examples:
+    unwrap_or(Some { value: 3 }, 0) == 3
+    unwrap_or(None, 7) == 7
+{
+  match o {
+    Some { value } => value,
+    None => fallback,
+  }
+}
+
+pub fn find<n: Size>(a: Array<Int, n>, wanted: Int) -> Option<Int>
+  intent:  "Index of the first match, if there is one."
+  effects: none
+  ensures: match result {
+             Some { value } => 0 <= value and value < n and a[value] == wanted,
+             None => forall i in 0..n: a[i] != wanted,
+           }
+  examples:
+    find([4, 5, 6], 5) == Some { value: 1 }
+    find([4, 5, 6], 9) == None
+{
+  var at: Option<Int> = None
+  var i = 0
+  while i < n and at == None
+    invariant: 0 <= i and i <= n
+    invariant: match at {
+                 Some { value } => 0 <= value and value < n and a[value] == wanted,
+                 None => forall k in 0..i: a[k] != wanted,
+               }
+    decreases: if at == None { n - i } else { 0 }
+  {
+    if a[i] == wanted {
+      at = Some { value: i }
+    } else {
+      i = i + 1
+    }
+  }
+  at
+}
+
+pub fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A>
+  intent:  "Exchange the two halves of a pair."
+  effects: none
+  ensures: result.first == p.second and result.second == p.first
+  examples:
+    swap(Pair { first: 1, second: true }) == Pair { first: true, second: 1 }
+{
+  Pair { first: p.second, second: p.first }
+}
+
+pub fn first<T, n: Size>(a: Array<T, n>) -> Option<T>
+  intent:  "The first element, if the array has one."
+  effects: none
+  ensures: n == 0 implies result == None
+  ensures: n >= 1 implies result == Some { value: a[0] }
+  examples:
+    first([7, 8]) == Some { value: 7 }
+    first(fill(0, true)) == None
+{
+  if n == 0 { None } else { Some { value: a[0] } }
+}
+type Stack<T, n: Size> = {
+  top: Int,
+  items: Array<T, n>,
+} where 0 <= self.top and self.top <= n
+
+type Result<T, E> =
+  | Ok { value: T }
+  | Err { error: E }
+
+spec fn count_of<T, n: Size>(a: Array<T, n>, wanted: T, k: Int) -> Int
+  requires:  0 <= k and k <= n
+  decreases: k
+{
+  if k == 0 { 0 } else { count_of(a, wanted, k - 1) + (if a[k - 1] == wanted { 1 } else { 0 }) }
+}
+
+pub fn count<T, n: Size>(a: Array<T, n>, wanted: T) -> Int
+  intent:  "How many elements equal the wanted one."
+  ensures: result == count_of(a, wanted, n)
+  examples:
+    count([1, 2, 1], 1) == 2
+    count([true, false], false) == 1
+{
+  var c = 0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: c == count_of(a, wanted, i)
+    decreases: n - i
+  {
+    if a[i] == wanted {
+      c = c + 1
+    }
+    i = i + 1
+  }
+  c
+}
+
+pub fn peek<T, n: Size>(s: Stack<T, n>) -> Option<T>
+  intent:  "The top item, if the stack has one."
+  ensures: s.top == 0 implies result == None
+  ensures: s.top > 0 implies result == Some { value: s.items[s.top - 1] }
+  examples:
+    peek(Stack { top: 1, items: [5, 0] }) == Some { value: 5 }
+{
+  if s.top == 0 { None } else { Some { value: s.items[s.top - 1] } }
+}
+
+pub fn flatten<T>(o: Option<Option<T>>) -> Option<T>
+  intent:  "Remove one layer of optionality."
+  ensures: o == None implies result == None
+  examples:
+    flatten(Some { value: Some { value: 4 } }) == Some { value: 4 }
+    flatten(Some { value: None }) == first_some(None, None)
+{
+  match o {
+    Some { value } => value,
+    None => None,
+  }
+}
+
+fn first_some(a: Option<Int>, b: Option<Int>) -> Option<Int>
+{
+  if a == None { b } else { a }
+}
+
+pub fn safe_div(a: Int, b: Int) -> Result<Int, Bool>
+  intent:  "Divide, or report a zero divisor."
+  ensures: match result {
+             Ok { value } => b != 0 and value == a / b,
+             Err { error } => b == 0 and error,
+           }
+  examples:
+    safe_div(7, 2) == Ok { value: 3 }
+    safe_div(1, 0) == Err { error: true }
+{
+  if b == 0 { Err { error: true } } else { Ok { value: a / b } }
+}
+
+pub fn wrap<n: Size>(a: Array<Int, n>) -> Option<Array<Int>>
+  intent:  "An array as an optional value. Its length is not part of the type."
+  examples:
+    unwrap_or(wrap([1, 2]), [0]) == [1, 2]
+{
+  Some { value: a }
+}

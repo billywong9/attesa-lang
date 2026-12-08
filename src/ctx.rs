@@ -1,6 +1,7 @@
 //! Lookup tables for a module: its functions, types and variants.
 
 use crate::ast::*;
+use crate::generic::Generics;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +20,9 @@ pub struct Ctx<'a> {
     /// Operator expressions resolved to a function, keyed by the address of
     /// the expression in the syntax tree. Filled in during type checking.
     pub op_calls: RefCell<HashMap<usize, String>>,
+    /// The generic definitions, while they are being expanded. `None` once
+    /// the module holds only concrete code, which is all the checker sees.
+    pub gen: Option<&'a Generics>,
 }
 
 /// The lookup key for an operator: its trait and the base types it joins.
@@ -29,7 +33,12 @@ pub fn op_key(tr: &str, left: &Ty, right: Option<&Ty>) -> String {
 impl<'a> Ctx<'a> {
     /// Build the tables. The second value lists (line, message) for duplicates.
     pub fn build(m: &'a Module) -> (Ctx<'a>, Vec<(usize, String)>) {
+        Ctx::build_with(m, None)
+    }
+
+    pub fn build_with(m: &'a Module, gen: Option<&'a Generics>) -> (Ctx<'a>, Vec<(usize, String)>) {
         let mut c = Ctx {
+            gen,
             fns: HashMap::new(),
             types: HashMap::new(),
             variants: HashMap::new(),

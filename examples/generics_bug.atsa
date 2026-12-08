@@ -1,0 +1,91 @@
+module generics_bug
+// Five planted bugs in generic code. Each must be reported.
+
+type Option<T> =
+  | Some { value: T }
+  | None
+
+type Money = Int where self >= 0
+
+type Stack<T, n: Size> = {
+  top: Int,
+  items: Array<T, n>,
+} where 0 <= self.top and self.top <= n
+
+// Bug 1: ignores the value inside.
+pub fn unwrap_or<T>(o: Option<T>, fallback: T) -> T
+  intent:  "The value inside, or the fallback when there is none."
+  ensures: match o {
+             Some { value } => result == value,
+             None => result == fallback,
+           }
+  examples:
+    unwrap_or(None, 7) == 7
+{
+  fallback
+}
+
+// Bug 2: a negative amount cannot be Money, even inside an Option.
+pub fn debt(x: Int) -> Option<Money>
+  intent:  "An amount, as optional money."
+  examples:
+    debt(1) == Some { value: 1 }
+{
+  Some { value: x }
+}
+
+spec fn count_of<T, n: Size>(a: Array<T, n>, wanted: T, k: Int) -> Int
+  requires:  0 <= k and k <= n
+  decreases: k
+{
+  if k == 0 { 0 } else { count_of(a, wanted, k - 1) + (if a[k - 1] == wanted { 1 } else { 0 }) }
+}
+
+// Bug 3: skips the first element.
+pub fn count<T, n: Size>(a: Array<T, n>, wanted: T) -> Int
+  intent:  "How many elements equal the wanted one."
+  ensures: result == count_of(a, wanted, n)
+  examples:
+    count([2, 1, 1], 1) == 2
+{
+  var c = 0
+  var i = 1
+  while i < n
+    invariant: 1 <= i
+    decreases: n - i
+  {
+    if a[i] == wanted {
+      c = c + 1
+    }
+    i = i + 1
+  }
+  c
+}
+
+// Bug 4: reads one past the top of the stack.
+pub fn peek<T, n: Size>(s: Stack<T, n>) -> Option<T>
+  intent:  "The top item, if the stack has one."
+  examples:
+    peek(Stack { top: 1, items: [5, 0] }) == Some { value: 0 }
+{
+  if s.top == 0 { None } else { Some { value: s.items[s.top] } }
+}
+
+// Bug 5: says an empty array has a first element.
+pub fn has_first<T, n: Size>(a: Array<T, n>) -> Bool
+  intent:  "Whether the array has a first element."
+  ensures: result == (n >= 1)
+  examples:
+    has_first([true]) == true
+{
+  match first(a) {
+    Some { value } => true,
+    None => true,
+  }
+}
+
+fn first<T, n: Size>(a: Array<T, n>) -> Option<T>
+  ensures: n == 0 implies result == None
+{
+  if n == 0 { None } else { Some { value: a[0] } }
+}

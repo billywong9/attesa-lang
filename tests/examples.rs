@@ -551,3 +551,74 @@ fn guarded_clauses_are_not_reported() {
     assert!(ok, "{}", out);
     assert!(!out.contains("E0407"), "{}", out);
 }
+
+#[test]
+fn generic_types_and_functions_verify() {
+    let (ok, out) = check("generics");
+    assert!(ok, "{}", out);
+    // One verified copy per set of type arguments, named after them.
+    for f in ["unwrap_or<Int>", "unwrap_or<Array<Int>>", "count<Bool>", "swap<Int, Bool>", "peek<Int>"] {
+        assert!(out.contains(&format!("\"name\": \"{}\"", f)), "{}: {}", f, out);
+    }
+    assert!(!out.contains("\"status\": \"not_proven\""), "{}", out);
+    let (ok, v) = eval("generics", "unwrap_or(first([9, 8]), 0)");
+    assert!(ok && v.trim() == "9", "{}", v);
+    let (ok, v) = eval("generics", "swap(Pair { first: 2, second: first([true]) })");
+    assert!(ok && v.trim() == "Pair { first: Some { value: true }, second: 2 }", "{}", v);
+    let (ok, v) = eval("generics", "flatten(Some { value: None }) == find([1], 2)");
+    assert!(ok && v.trim() == "true", "{}", v);
+}
+
+#[test]
+fn bugs_in_generic_code_are_found() {
+    let (ok, out) = check("generics_bug");
+    assert!(!ok, "{}", out);
+    for f in ["debt", "has_first<Bool>", "count<Int>", "peek<Int>", "unwrap_or<Int>"] {
+        let row = format!("\"name\": \"{}\", \"proven\"", f);
+        let at = out.find(&row).unwrap_or_else(|| panic!("{} missing: {}", f, out));
+        let line = &out[at..out[at..].find('\n').map(|i| at + i).unwrap_or(out.len())];
+        assert!(!line.contains("\"failed\": 0"), "{} was accepted: {}", f, line);
+    }
+    assert!(out.contains("Money requires self >= 0"), "{}", out);
+}
+
+fn generic_error(body: &str) -> String {
+    let src = format!(
+        "module t\ntype Option<T> =\n  | Some {{ value: T }}\n  | None\ntype Money = Int where self >= 0\n{}",
+        body
+    );
+    let (ok, out) = check_text("generic_error", &src);
+    assert!(!ok, "accepted: {}", body);
+    out
+}
+
+#[test]
+fn generic_mistakes_are_explained() {
+    let out = generic_error("fn f(x: Option) -> Int\n{\n  0\n}\n");
+    assert!(out.contains("write Option<...>"), "{}", out);
+    let out = generic_error("fn f(x: Option<Int, Bool>) -> Int\n{\n  0\n}\n");
+    assert!(out.contains("takes 1 type argument(s), 2 given"), "{}", out);
+    let out = generic_error("fn f(x: Int) -> Int\n{\n  let y = None\n  0\n}\n");
+    assert!(out.contains("cannot be worked out here"), "{}", out);
+    let out = generic_error("fn f() -> Option<Int>\n{\n  Some { value: true }\n}\n");
+    assert!(out.contains("must be Int, found Bool"), "{}", out);
+    let out = generic_error("fn f(x: Option<Int>) -> Option<Bool>\n{\n  x\n}\n");
+    assert!(out.contains("produces Option<Int> but the function returns Option<Bool>"), "{}", out);
+    let out = generic_error("fn h<T>(x: Int) -> Option<T>\n{\n  None\n}\nfn k() -> Int\n{\n  let y = h(1)\n  0\n}\n");
+    assert!(out.contains("type parameter 'T' of 'h' cannot be worked out"), "{}", out);
+}
+
+#[test]
+fn a_generic_body_must_work_for_any_type() {
+    // Used only at Int, where `x + 1` would make sense. It must still be
+    // rejected, because T could be anything.
+    let out = generic_error("fn g<T>(x: T) -> T\n{\n  x + 1\n}\nfn u() -> Int\n{\n  g(2)\n}\n");
+    assert!(out.contains("'+' is not defined for T and Int"), "{}", out);
+}
+
+#[test]
+fn expected_types_settle_a_bare_variant() {
+    let src = "module t\ntype Option<T> =\n  | Some { value: T }\n  | None\nfn h<T>(x: Int) -> Option<T>\n{\n  None\n}\nfn pick(c: Bool) -> Int\n{\n  let a: Option<Bool> = h(1)\n  let o = if c { None } else { Some { value: 2 } }\n  var p: Option<Int> = None\n  p = o\n  match p {\n    Some { value } => value,\n    None => 0,\n  }\n}\n";
+    let (ok, out) = check_text("expected", src);
+    assert!(ok, "{}", out);
+}

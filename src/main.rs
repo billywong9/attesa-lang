@@ -5,6 +5,7 @@
 
 mod ast;
 mod ctx;
+mod generic;
 mod interp;
 mod lexer;
 mod parser;
@@ -38,9 +39,9 @@ fn diag_json(d: &Diag) -> String {
         format!("\"code\": {}", json_str(d.code)),
         format!("\"severity\": {}", json_str(d.severity)),
         format!("\"kind\": {}", json_str(d.kind)),
-        format!("\"function\": {}", json_str(&d.function)),
+        format!("\"function\": {}", json_str(&show_name(&d.function))),
         format!("\"line\": {}", d.line),
-        format!("\"message\": {}", json_str(&d.message)),
+        format!("\"message\": {}", json_str(&show_name(&d.message))),
     ];
     if !d.clause.is_empty() {
         parts.push(format!("\"clause\": {}", json_str(&d.clause)));
@@ -60,7 +61,7 @@ fn diag_json(d: &Diag) -> String {
         parts.push(format!("\"counterexample_confirmed\": {}", c));
     }
     if !d.suggestions.is_empty() {
-        let s: Vec<String> = d.suggestions.iter().map(|s| json_str(s)).collect();
+        let s: Vec<String> = d.suggestions.iter().map(|s| json_str(&show_name(s))).collect();
         parts.push(format!("\"suggestions\": [{}]", s.join(", ")));
     }
     format!("    {{ {} }}", parts.join(", "))
@@ -98,7 +99,7 @@ fn print_json(r: &Report) {
         .map(|f| {
             format!(
                 "    {{ \"name\": {}, \"proven\": {}, \"runtime_checked\": {}, \"failed\": {}, \"errors\": {}, \"deferred\": {}, \"skipped\": {} }}",
-                json_str(&f.name),
+                json_str(&show_name(&f.name)),
                 f.proven,
                 f.checked,
                 f.failed,
@@ -117,7 +118,7 @@ fn print_json(r: &Report) {
         .map(|o| {
             format!(
                 "    {{ \"function\": {}, \"kind\": {}, \"clause\": {}, \"status\": {} }}",
-                json_str(&o.function),
+                json_str(&show_name(&o.function)),
                 json_str(o.kind),
                 json_str(&o.clause),
                 json_str(o.status)
@@ -162,7 +163,7 @@ fn print_text(r: &Report, verbose: bool) {
         if f.skipped {
             detail = "not verified because of earlier errors".into();
         }
-        println!("  {:<8} {:<24} {}", state, f.name, detail);
+        println!("  {:<8} {:<24} {}", state, show_name(&f.name), detail);
         if verbose {
             for o in r.obligations.iter().filter(|o| o.function == f.name) {
                 println!("             {:<15} {}", o.status.replace('_', " "), o.clause);
@@ -176,9 +177,9 @@ fn print_text(r: &Report, verbose: bool) {
         let place = if d.function.is_empty() {
             format!("line {}", d.line)
         } else {
-            format!("{}, line {}", d.function, d.line)
+            format!("{}, line {}", show_name(&d.function), d.line)
         };
-        println!("{}[{}] {}: {}", d.severity, d.code, place, d.message);
+        println!("{}[{}] {}: {}", d.severity, d.code, place, show_name(&d.message));
         if !d.clause.is_empty() {
             println!("    clause: {}", d.clause);
         }
@@ -193,7 +194,7 @@ fn print_text(r: &Report, verbose: bool) {
             println!("    counterexample: {}{}", kv.join(", "), note);
         }
         for s in &d.suggestions {
-            println!("    suggestion: {}", s);
+            println!("    suggestion: {}", show_name(s));
         }
     }
     let (proven, checked, failed) = totals(r);
@@ -289,8 +290,26 @@ fn run() -> ExitCode {
         }
     };
 
+    // Generic definitions are expanded into concrete ones before anything
+    // else looks at the module.
+    let type_error = |msg: &str| {
+        if json {
+            println!(
+                "{{ \"ok\": false, \"diagnostics\": [ {{ \"code\": \"E0201\", \"severity\": \"error\", \"kind\": \"type_error\", \"message\": {} }} ] }}",
+                json_str(msg)
+            );
+        } else {
+            eprintln!("error[E0201] {}", msg);
+        }
+        ExitCode::from(1)
+    };
+
     match cmd {
         "check" => {
+            let module = match generic::expand(&module, &[]) {
+                Ok((m, _)) => m,
+                Err(msg) => return type_error(&msg),
+            };
             let report = verify::check_module(&module, &z3, timeout);
             if json {
                 print_json(&report);
@@ -318,6 +337,13 @@ fn run() -> ExitCode {
                 Ok(e) => e,
                 Err((_, m)) => {
                     eprintln!("error: {}", m);
+                    return ExitCode::from(1);
+                }
+            };
+            let (module, expr) = match generic::expand(&module, &[expr]) {
+                Ok((m, mut es)) => (m, es.remove(0)),
+                Err(msg) => {
+                    eprintln!("error: {}", msg);
                     return ExitCode::from(1);
                 }
             };

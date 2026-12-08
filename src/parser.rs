@@ -189,15 +189,30 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 if self.eat_sym("<") {
+                    // Type arguments start with a capital letter and come
+                    // first; size arguments are arithmetic and follow them.
+                    let mut targs = vec![];
                     let mut args = vec![];
                     while !self.is_sym(">") {
-                        args.push(self.add()?);
+                        if matches!(self.peek(), Tok::Ident(a) if capitalised(a)) {
+                            if !args.is_empty() {
+                                return self
+                                    .err("type arguments come before size arguments".into());
+                            }
+                            targs.push(self.ty()?);
+                        } else {
+                            args.push(self.add()?);
+                        }
                         if !self.eat_sym(",") {
                             break;
                         }
                     }
                     self.expect_sym(">")?;
-                    Ty::App(n, args)
+                    if targs.is_empty() {
+                        Ty::App(n, args)
+                    } else {
+                        Ty::Inst(n, targs, args)
+                    }
                 } else {
                     Ty::Named(n)
                 }
@@ -205,28 +220,51 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `<n: Size, m: Size>` after a type or function name, if present.
-    fn size_params(&mut self) -> PResult<Vec<String>> {
-        let mut out = vec![];
+    /// `<T, n: Size>` after a type or function name, if present: the type
+    /// parameters, then the size parameters.
+    fn generic_params(&mut self) -> PResult<(Vec<String>, Vec<String>)> {
+        let mut types = vec![];
+        let mut sizes = vec![];
         if self.eat_sym("<") {
             while !self.is_sym(">") {
                 let n = self.ident()?;
-                self.expect_sym(":")?;
-                let kind = self.ident()?;
-                if kind != "Size" {
-                    return self.err(format!(
-                        "only Size parameters are supported so far, found '{}'",
-                        kind
-                    ));
+                if self.eat_sym(":") {
+                    let kind = self.ident()?;
+                    if kind != "Size" {
+                        return self.err(format!(
+                            "a parameter is a type, written 'T', or a size, written 'n: Size'; found '{}'",
+                            kind
+                        ));
+                    }
+                    if capitalised(&n) {
+                        return self.err(format!(
+                            "size parameters start with a small letter: '{}'",
+                            n
+                        ));
+                    }
+                    sizes.push(n);
+                } else {
+                    if !capitalised(&n) {
+                        return self.err(format!(
+                            "type parameters start with a capital letter: '{}' (a size is written '{}: Size')",
+                            n, n
+                        ));
+                    }
+                    if !sizes.is_empty() {
+                        return self.err("type parameters come before size parameters".into());
+                    }
+                    if types.contains(&n) {
+                        return self.err(format!("type parameter '{}' is declared twice", n));
+                    }
+                    types.push(n);
                 }
-                out.push(n);
                 if !self.eat_sym(",") {
                     break;
                 }
             }
             self.expect_sym(">")?;
         }
-        Ok(out)
+        Ok((types, sizes))
     }
 
     /// True when the tokens ahead read `name[...][...] =`.
@@ -278,7 +316,7 @@ impl<'a> Parser<'a> {
         if !capitalised(&name) {
             return self.err(format!("type names start with a capital letter: '{}'", name));
         }
-        let params = self.size_params()?;
+        let (tparams, params) = self.generic_params()?;
         self.expect_sym("=")?;
         let starts_sum = self.is_sym("|")
             || (matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Sym("|")));
@@ -328,7 +366,10 @@ impl<'a> Parser<'a> {
                     .into(),
             );
         }
-        Ok(TypeDef { name, params, kind, pred, line })
+        if !tparams.is_empty() && matches!(kind, TypeKind::Alias(_)) {
+            return self.err("type parameters are supported on a record or a sum type".into());
+        }
+        Ok(TypeDef { name, params, tparams, kind, pred, line })
     }
 
     /// `field: value` pairs, after the opening '{' has been consumed.
@@ -499,7 +540,7 @@ impl<'a> Parser<'a> {
             return self.err(format!("expected 'fn', found {}", self.describe()));
         }
         let name = self.ident()?;
-        let size_params = self.size_params()?;
+        let (type_params, size_params) = self.generic_params()?;
         self.expect_sym("(")?;
         let mut params = vec![];
         while !self.is_sym(")") {
@@ -518,6 +559,7 @@ impl<'a> Parser<'a> {
         let mut f = FnDef {
             name,
             size_params,
+            type_params,
             params,
             ret,
             intent: None,
