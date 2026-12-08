@@ -302,7 +302,7 @@ Operators, from loosest to tightest:
 
 There is no `&&`, `||` or `!`. Built-in functions are `len`, `fill`,
 `float` (which converts an `Int` to an `F64`) and `ieee_eq` (see
-"Floating-point numbers" in section 8).
+"Floating-point numbers" in section 6).
 
 ### `forall` and `exists`
 
