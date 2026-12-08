@@ -1,0 +1,29 @@
+module task
+// HEADER-BEGIN
+spec fn dot_to<n: Size>(a: Array<Int, n>, b: Array<Int, n>, k: Int) -> Int
+  requires:  0 <= k and k <= n
+  decreases: k
+{
+  if k == 0 { 0 } else { dot_to(a, b, k - 1) + a[k - 1] * b[k - 1] }
+}
+
+pub fn dot<n: Size>(a: Array<Int, n>, b: Array<Int, n>) -> Int
+  intent:  "Return the sum of the products of matching elements."
+  effects: none
+  ensures: result == dot_to(a, b, n)
+  examples:
+    dot([1, 2, 3], [4, 5, 6]) == 32
+// HEADER-END
+{
+  var total = 0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: total == dot_to(a, b, i)
+    decreases: n - i
+  {
+    total = total + a[i] * b[i]
+    i = i + 1
+  }
+  total
+}

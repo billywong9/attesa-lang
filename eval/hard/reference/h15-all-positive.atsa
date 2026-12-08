@@ -1,0 +1,25 @@
+module task
+// HEADER-BEGIN
+pub fn all_positive<n: Size>(a: Array<Int, n>) -> Bool
+// HEADER-END
+  intent:  "Say whether every element is greater than zero."
+  effects: none
+  ensures: result == (forall i in 0..n: a[i] > 0)
+  examples:
+    all_positive([1, 2, 3])
+    not all_positive([1, 0])
+{
+  var ok = true
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: ok == (forall k in 0..i: a[k] > 0)
+    decreases: n - i
+  {
+    if a[i] <= 0 {
+      ok = false
+    }
+    i = i + 1
+  }
+  ok
+}

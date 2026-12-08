@@ -1,0 +1,31 @@
+module task
+// HEADER-BEGIN
+pub fn find_first<n: Size>(a: Array<Int, n>, wanted: Int) -> Int
+  intent:  "Return the first position holding a value, or -1 if it is absent."
+  effects: none
+  ensures: -1 <= result and result < n
+  ensures: result >= 0 implies a[result] == wanted
+  ensures: result >= 0 implies forall i in 0..result: a[i] != wanted
+  ensures: result == -1 implies forall i in 0..n: a[i] != wanted
+  examples:
+    find_first([4, 7, 5], 7) == 1
+    find_first([4, 7, 5], 6) == -1
+// HEADER-END
+{
+  var at = -1
+  var i = 0
+  while i < n and at == -1
+    invariant: 0 <= i and i <= n
+    invariant: -1 <= at and at < i
+    invariant: at >= 0 implies a[at] == wanted
+    invariant: at >= 0 implies forall k in 0..at: a[k] != wanted
+    invariant: at == -1 implies forall k in 0..i: a[k] != wanted
+    decreases: n - i
+  {
+    if a[i] == wanted {
+      at = i
+    }
+    i = i + 1
+  }
+  at
+}

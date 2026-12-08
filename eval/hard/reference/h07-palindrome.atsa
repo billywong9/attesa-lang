@@ -1,0 +1,25 @@
+module task
+// HEADER-BEGIN
+pub fn is_palindrome<n: Size>(a: Array<Int, n>) -> Bool
+  intent:  "Say whether an array reads the same forwards and backwards."
+  effects: none
+  ensures: result == (forall i in 0..n: a[i] == a[n - 1 - i])
+  examples:
+    is_palindrome([1, 2, 1])
+    not is_palindrome([1, 2])
+// HEADER-END
+{
+  var ok = true
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: ok == (forall k in 0..i: a[k] == a[n - 1 - k])
+    decreases: n - i
+  {
+    if a[i] != a[n - 1 - i] {
+      ok = false
+    }
+    i = i + 1
+  }
+  ok
+}

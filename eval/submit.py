@@ -53,6 +53,22 @@ def extra_requires(required, text, signature):
     return None
 
 
+def with_body(text, signature, body):
+    """The file with the target function's body replaced: used to test whether
+    a wrong implementation could satisfy the author's contract."""
+    lines = text.split("\n")
+    normed = [norm(l) for l in lines]
+    if signature not in normed:
+        return None
+    start = normed.index(signature)
+    try:
+        open_at = next(i for i in range(start, len(lines)) if lines[i].rstrip() == "{")
+        close_at = next(i for i in range(open_at, len(lines)) if lines[i].rstrip() == "}")
+    except StopIteration:
+        return None
+    return "\n".join(lines[:open_at + 1] + ["  " + body] + lines[close_at:])
+
+
 def main():
     if len(sys.argv) != 3:
         print(__doc__)
@@ -83,8 +99,11 @@ def main():
     status, detail = None, ""
 
     problem = header_problem(spec["header"], text)
-    if problem is None and spec["kind"] == "A":
+    if problem is None and spec["kind"] != "B":
         problem = extra_requires(spec["header"], text, spec["signature"])
+    for needle in spec.get("must_contain", []):
+        if problem is None and needle not in text:
+            problem = "the task asks for a function that is missing: " + needle
     if problem is None and ("level:" in text or "(checked)" in text):
         problem = "the module must stay at the default level, with no (checked) contracts"
     if problem:
@@ -101,6 +120,8 @@ def main():
             status = "passed"
             for check in spec["checks"]:
                 r = subprocess.run([BIN, "eval", saved, check[1]], capture_output=True, text=True)
+                if check[0] == "mutant":
+                    continue
                 if check[0] == "eq" and (r.returncode != 0 or r.stdout.strip() != check[2]):
                     status, detail = "wrong_answer", check[1]
                     print("The module verifies, but the function gives a wrong answer on a hidden test.")
@@ -109,6 +130,23 @@ def main():
                     status, detail = "contract_too_weak", check[1]
                     print("The module verifies, but a call that the contract should rule out was accepted.")
                     break
+            # Contract strength: swap in a wrong body and run it on an input
+            # where it gives the wrong answer. A contract that says enough is
+            # broken by that run. One that says too little lets it through.
+            if status == "passed":
+                for n, check in enumerate(c for c in spec["checks"] if c[0] == "mutant"):
+                    mutant = with_body(text, spec["signature"], check[1])
+                    if mutant is None:
+                        continue
+                    mpath = os.path.join(logdir, "attempt%d.mutant%d.atsa" % (attempt, n))
+                    open(mpath, "w").write(mutant)
+                    r = subprocess.run([BIN, "eval", mpath, check[2]], capture_output=True, text=True)
+                    os.remove(mpath)
+                    if r.returncode == 0:
+                        status, detail = "contract_too_weak", "mutant %d" % n
+                        print("The module verifies, but the contract says too little: a wrong")
+                        print("implementation satisfies it on a hidden input.")
+                        break
 
     with open(results, "a") as f:
         f.write(json.dumps({"attempt": attempt, "status": status, "detail": detail, "time": time.time()}) + "\n")

@@ -1,0 +1,33 @@
+module task
+// HEADER-BEGIN
+pub fn concat<m: Size, n: Size>(a: Array<Int, m>, b: Array<Int, n>) -> Array<Int, m + n>
+  intent:  "Join two arrays end to end."
+  effects: none
+  ensures: forall i in 0..m: result[i] == a[i]
+  ensures: forall j in 0..n: result[m + j] == b[j]
+  examples:
+    concat([1, 2], [3, 4, 5]) == [1, 2, 3, 4, 5]
+// HEADER-END
+{
+  var out: Array<Int, m + n> = fill(m + n, 0)
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    invariant: forall k in 0..i: out[k] == a[k]
+    decreases: m - i
+  {
+    out[i] = a[i]
+    i = i + 1
+  }
+  var j = 0
+  while j < n
+    invariant: 0 <= j and j <= n
+    invariant: forall k in 0..m: out[k] == a[k]
+    invariant: forall k in 0..j: out[m + k] == b[k]
+    decreases: n - j
+  {
+    out[m + j] = b[j]
+    j = j + 1
+  }
+  out
+}
