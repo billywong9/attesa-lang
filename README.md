@@ -181,7 +181,13 @@ The checker has no Rust dependencies outside the standard library.
 
 ## Next steps
 
-1. Generic types, so `Option`, `Result` and collections can be written.
-2. A task set for AI models: given the specification and this checker, how often
+Attesa is meant to be usable for ML work, so the type system has to carry the
+sizes of vectors and matrices. That sets the order:
+
+1. Generic types that take numbers as well as types as parameters, so a matrix
+   carries its dimensions and a shape mismatch is a compile error.
+2. Floating-point numbers and a built-in fixed-size array with proven bounds.
+3. Operators and indexing defined through traits.
+4. A task set for AI models: given the specification and this checker, how often
    do they produce verified programs?
-3. Incremental checking with cached results per definition.
+5. Incremental checking with cached results per definition.
