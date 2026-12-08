@@ -1,0 +1,42 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 17,
+    "proven": 17,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 2,
+    "examples_failed": 0,
+    "generate_ms": 0.31,
+    "solver_ms": 18.86,
+    "total_ms": 19.47
+  },
+  "functions": [
+    { "name": "search", "proven": 17, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "search", "kind": "loop_invariant", "clause": "0 <= lo and lo <= hi and hi <= n (when the loop starts)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "-1 <= pos and pos < n (when the loop starts)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "pos >= 0 implies a[pos] == wanted (when the loop starts)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "forall k in 0..lo: a[k] < wanted (when the loop starts)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "forall k in hi..n: a[k] > wanted (when the loop starts)", "status": "proven" },
+    { "function": "search", "kind": "division_by_zero", "clause": "2 is not zero", "status": "proven" },
+    { "function": "search", "kind": "index_in_range", "clause": "index mid is within a", "status": "proven" },
+    { "function": "search", "kind": "index_in_range", "clause": "index mid is within a", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "0 <= lo and lo <= hi and hi <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "-1 <= pos and pos < n (after each pass of the loop)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "pos >= 0 implies a[pos] == wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "forall k in 0..lo: a[k] < wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "search", "kind": "loop_invariant", "clause": "forall k in hi..n: a[k] > wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "search", "kind": "termination", "clause": "decreases if pos == (-1) { hi - lo } else { 0 } gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "search", "kind": "ensures", "clause": "-1 <= result and result < n", "status": "proven" },
+    { "function": "search", "kind": "ensures", "clause": "result >= 0 implies a[result] == wanted", "status": "proven" },
+    { "function": "search", "kind": "ensures", "clause": "result == -1 implies forall i in 0..n: a[i] != wanted", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

@@ -1,0 +1,36 @@
+module task
+
+spec fn count_to<n: Size>(a: Array<Int, n>, wanted: Int, k: Int) -> Int
+  requires:  0 <= k and k <= n
+  decreases: k
+{
+  if k == 0 {
+    0
+  } else if a[k - 1] == wanted {
+    count_to(a, wanted, k - 1) + 1
+  } else {
+    count_to(a, wanted, k - 1)
+  }
+}
+
+pub fn count<n: Size>(a: Array<Int, n>, wanted: Int) -> Int
+  intent:  "Return how many elements equal a given value."
+  effects: none
+  ensures: result == count_to(a, wanted, n)
+  examples:
+    count([4, 7, 4, 4], 4) == 3
+{
+  var total = 0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: total == count_to(a, wanted, i)
+    decreases: n - i
+  {
+    if a[i] == wanted {
+      total = total + 1
+    }
+    i = i + 1
+  }
+  total
+}

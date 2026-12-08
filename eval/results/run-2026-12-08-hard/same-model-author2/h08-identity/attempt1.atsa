@@ -1,0 +1,23 @@
+module task
+
+pub fn identity(n: Int) -> Array<Array<Int, n>, n>
+  intent:   "Return the n by n matrix with ones on the diagonal and zeros elsewhere."
+  effects:  none
+  requires: n >= 0
+  ensures:  forall i in 0..n: forall j in 0..n: (i == j implies result[i][j] == 1) and (i != j implies result[i][j] == 0)
+  examples:
+    identity(2) == [[1, 0], [0, 1]]
+{
+  var out: Array<Array<Int, n>, n> = fill(n, fill(n, 0))
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: forall r in 0..i: forall c in 0..n: (r == c implies out[r][c] == 1) and (r != c implies out[r][c] == 0)
+    invariant: forall r in i..n: forall c in 0..n: out[r][c] == 0
+    decreases: n - i
+  {
+    out[i][i] = 1
+    i = i + 1
+  }
+  out
+}

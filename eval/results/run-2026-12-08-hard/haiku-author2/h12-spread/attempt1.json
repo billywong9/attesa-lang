@@ -1,0 +1,62 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 3,
+    "obligations": 34,
+    "proven": 34,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 2,
+    "examples_failed": 0,
+    "generate_ms": 0.39,
+    "solver_ms": 25.32,
+    "total_ms": 25.96
+  },
+  "functions": [
+    { "name": "largest", "proven": 14, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false },
+    { "name": "smallest", "proven": 14, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false },
+    { "name": "spread", "proven": 6, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "largest", "kind": "index_in_range", "clause": "index 0 is within a", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "1 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "0 <= bi and bi < i (when the loop starts)", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "a[bi] == best (when the loop starts)", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "forall k in 0..i: a[k] <= best (when the loop starts)", "status": "proven" },
+    { "function": "largest", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "largest", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "1 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "0 <= bi and bi < i (after each pass of the loop)", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "a[bi] == best (after each pass of the loop)", "status": "proven" },
+    { "function": "largest", "kind": "loop_invariant", "clause": "forall k in 0..i: a[k] <= best (after each pass of the loop)", "status": "proven" },
+    { "function": "largest", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "largest", "kind": "ensures", "clause": "forall i in 0..n: a[i] <= result", "status": "proven" },
+    { "function": "largest", "kind": "ensures", "clause": "exists i in 0..n: a[i] == result", "status": "proven" },
+    { "function": "smallest", "kind": "index_in_range", "clause": "index 0 is within a", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "1 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "0 <= bi and bi < i (when the loop starts)", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "a[bi] == best (when the loop starts)", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "forall k in 0..i: a[k] >= best (when the loop starts)", "status": "proven" },
+    { "function": "smallest", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "smallest", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "1 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "0 <= bi and bi < i (after each pass of the loop)", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "a[bi] == best (after each pass of the loop)", "status": "proven" },
+    { "function": "smallest", "kind": "loop_invariant", "clause": "forall k in 0..i: a[k] >= best (after each pass of the loop)", "status": "proven" },
+    { "function": "smallest", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "smallest", "kind": "ensures", "clause": "forall i in 0..n: a[i] >= result", "status": "proven" },
+    { "function": "smallest", "kind": "ensures", "clause": "exists i in 0..n: a[i] == result", "status": "proven" },
+    { "function": "spread", "kind": "call_requires", "clause": "call to largest: argument a: its length is n", "status": "proven" },
+    { "function": "spread", "kind": "call_requires", "clause": "call to largest: n > 0", "status": "proven" },
+    { "function": "spread", "kind": "call_requires", "clause": "call to smallest: argument a: its length is n", "status": "proven" },
+    { "function": "spread", "kind": "call_requires", "clause": "call to smallest: n > 0", "status": "proven" },
+    { "function": "spread", "kind": "ensures", "clause": "forall i in 0..n: forall j in 0..n: a[i] - a[j] <= result", "status": "proven" },
+    { "function": "spread", "kind": "ensures", "clause": "exists i in 0..n: exists j in 0..n: a[i] - a[j] == result", "status": "proven" }
+  ],
+  "diagnostics": [
+    { "code": "W0702", "severity": "warning", "kind": "missing_examples", "function": "largest", "line": 3, "message": "public function 'largest' has no examples", "suggestions": ["add an examples clause with at least one concrete call"] },
+    { "code": "W0702", "severity": "warning", "kind": "missing_examples", "function": "smallest", "line": 29, "message": "public function 'smallest' has no examples", "suggestions": ["add an examples clause with at least one concrete call"] }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 3,
+    "proven": 3,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 4,
+    "examples_failed": 0,
+    "generate_ms": 0.06,
+    "solver_ms": 11.42,
+    "total_ms": 11.54
+  },
+  "functions": [
+    { "name": "clamp", "proven": 3, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "clamp", "kind": "ensures", "clause": "x < low implies result == low", "status": "proven" },
+    { "function": "clamp", "kind": "ensures", "clause": "x > high implies result == high", "status": "proven" },
+    { "function": "clamp", "kind": "ensures", "clause": "low <= x and x <= high implies result == x", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

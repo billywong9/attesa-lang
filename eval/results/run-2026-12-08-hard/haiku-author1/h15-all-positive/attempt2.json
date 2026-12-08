@@ -1,0 +1,32 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 7,
+    "proven": 7,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 3,
+    "examples_failed": 0,
+    "generate_ms": 0.13,
+    "solver_ms": 14.45,
+    "total_ms": 14.68
+  },
+  "functions": [
+    { "name": "all_positive", "proven": 7, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "all_positive", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "all_positive", "kind": "loop_invariant", "clause": "ok == (forall k in 0..i: a[k] > 0) (when the loop starts)", "status": "proven" },
+    { "function": "all_positive", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "all_positive", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "all_positive", "kind": "loop_invariant", "clause": "ok == (forall k in 0..i: a[k] > 0) (after each pass of the loop)", "status": "proven" },
+    { "function": "all_positive", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "all_positive", "kind": "ensures", "clause": "result == (forall i in 0..n: a[i] > 0)", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

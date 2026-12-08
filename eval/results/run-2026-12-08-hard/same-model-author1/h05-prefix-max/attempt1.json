@@ -1,0 +1,50 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 2,
+    "obligations": 24,
+    "proven": 24,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 1,
+    "examples_failed": 0,
+    "generate_ms": 0.31,
+    "solver_ms": 16.26,
+    "total_ms": 17.25
+  },
+  "functions": [
+    { "name": "max_to", "proven": 9, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false },
+    { "name": "prefix_max", "proven": 15, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "max_to", "kind": "index_in_range", "clause": "index 0 is within a", "status": "proven" },
+    { "function": "max_to", "kind": "index_in_range", "clause": "index k - 1 is within a", "status": "proven" },
+    { "function": "max_to", "kind": "call_requires", "clause": "call to max_to: argument a: its length is n", "status": "proven" },
+    { "function": "max_to", "kind": "call_requires", "clause": "call to max_to: 1 <= k and k <= n", "status": "proven" },
+    { "function": "max_to", "kind": "termination", "clause": "decreases k gets smaller at the recursive call and stays non-negative", "status": "proven" },
+    { "function": "max_to", "kind": "index_in_range", "clause": "index k - 1 is within a", "status": "proven" },
+    { "function": "max_to", "kind": "call_requires", "clause": "call to max_to: argument a: its length is n", "status": "proven" },
+    { "function": "max_to", "kind": "call_requires", "clause": "call to max_to: 1 <= k and k <= n", "status": "proven" },
+    { "function": "max_to", "kind": "termination", "clause": "decreases k gets smaller at the recursive call and stays non-negative", "status": "proven" },
+    { "function": "prefix_max", "kind": "let_refinement", "clause": "out: its length is n", "status": "proven" },
+    { "function": "prefix_max", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "prefix_max", "kind": "loop_invariant", "clause": "i >= 1 implies best == max_to(a, i) (when the loop starts)", "status": "proven" },
+    { "function": "prefix_max", "kind": "loop_invariant", "clause": "forall k in 0..i: out[k] == max_to(a, k + 1) (when the loop starts)", "status": "proven" },
+    { "function": "prefix_max", "kind": "index_in_range", "clause": "index 0 is within a", "status": "proven" },
+    { "function": "prefix_max", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "prefix_max", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "prefix_max", "kind": "index_in_range", "clause": "index i is within the array", "status": "proven" },
+    { "function": "prefix_max", "kind": "let_refinement", "clause": "out: its length is n", "status": "proven" },
+    { "function": "prefix_max", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "prefix_max", "kind": "loop_invariant", "clause": "i >= 1 implies best == max_to(a, i) (after each pass of the loop)", "status": "proven" },
+    { "function": "prefix_max", "kind": "loop_invariant", "clause": "forall k in 0..i: out[k] == max_to(a, k + 1) (after each pass of the loop)", "status": "proven" },
+    { "function": "prefix_max", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "prefix_max", "kind": "return_refinement", "clause": "the result: its length is n", "status": "proven" },
+    { "function": "prefix_max", "kind": "ensures", "clause": "forall i in 0..n: result[i] == max_to(a, i + 1)", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 16,
+    "proven": 16,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 2,
+    "examples_failed": 0,
+    "generate_ms": 0.22,
+    "solver_ms": 13.13,
+    "total_ms": 13.49
+  },
+  "functions": [
+    { "name": "find_first", "proven": 16, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "find_first", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "-1 <= at and at < i (when the loop starts)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "at >= 0 implies a[at] == wanted (when the loop starts)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "at >= 0 implies forall k in 0..at: a[k] != wanted (when the loop starts)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "at == -1 implies forall k in 0..i: a[k] != wanted (when the loop starts)", "status": "proven" },
+    { "function": "find_first", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "-1 <= at and at < i (after each pass of the loop)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "at >= 0 implies a[at] == wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "at >= 0 implies forall k in 0..at: a[k] != wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "find_first", "kind": "loop_invariant", "clause": "at == -1 implies forall k in 0..i: a[k] != wanted (after each pass of the loop)", "status": "proven" },
+    { "function": "find_first", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "find_first", "kind": "ensures", "clause": "-1 <= result and result < n", "status": "proven" },
+    { "function": "find_first", "kind": "ensures", "clause": "result >= 0 implies a[result] == wanted", "status": "proven" },
+    { "function": "find_first", "kind": "ensures", "clause": "result >= 0 implies forall i in 0..result: a[i] != wanted", "status": "proven" },
+    { "function": "find_first", "kind": "ensures", "clause": "result == -1 implies forall i in 0..n: a[i] != wanted", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

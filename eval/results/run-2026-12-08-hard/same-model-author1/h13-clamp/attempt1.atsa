@@ -1,0 +1,23 @@
+module task
+
+pub fn clamp(x: Int, low: Int, high: Int) -> Int
+  intent:   "Limit x to the range from low to high, both ends included."
+  effects:  none
+  requires: low <= high
+  ensures:  x < low implies result == low
+  ensures:  x > high implies result == high
+  ensures:  low <= x and x <= high implies result == x
+  examples:
+    clamp(5, 0, 10) == 5
+    clamp(-3, 0, 10) == 0
+    clamp(12, 0, 10) == 10
+    clamp(4, 4, 4) == 4
+{
+  if x < low {
+    low
+  } else if x > high {
+    high
+  } else {
+    x
+  }
+}

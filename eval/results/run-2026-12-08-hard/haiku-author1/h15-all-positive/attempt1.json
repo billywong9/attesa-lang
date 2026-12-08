@@ -1,0 +1,26 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": false,
+  "summary": {
+    "functions": 1,
+    "obligations": 0,
+    "proven": 0,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 0,
+    "examples_failed": 0,
+    "generate_ms": 0.02,
+    "solver_ms": 0.00,
+    "total_ms": 0.02
+  },
+  "functions": [
+    { "name": "all_positive", "proven": 0, "runtime_checked": 0, "failed": 0, "errors": 1, "deferred": 0, "skipped": true }
+  ],
+  "obligations": [
+
+  ],
+  "diagnostics": [
+    { "code": "E0201", "severity": "error", "kind": "type_error", "function": "all_positive", "line": 3, "message": "an empty array literal has no element type: use fill(0, value)" }
+  ]
+}

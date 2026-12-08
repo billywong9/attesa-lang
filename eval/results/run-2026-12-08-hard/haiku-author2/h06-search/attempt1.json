@@ -1,0 +1,1 @@
+{ "ok": false, "diagnostics": [ { "code": "E0101", "severity": "error", "kind": "syntax_error", "message": "/home/claude/attesa-hard/b/run2/log/h06-search/attempt1.atsa:23: expected '{', found 'then'" } ] }

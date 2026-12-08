@@ -1,0 +1,52 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 27,
+    "proven": 27,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 1,
+    "examples_failed": 0,
+    "generate_ms": 0.77,
+    "solver_ms": 33.15,
+    "total_ms": 34.29
+  },
+  "functions": [
+    { "name": "identity", "proven": 27, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "identity", "kind": "call_requires", "clause": "call to fill: the count n is not negative", "status": "proven" },
+    { "function": "identity", "kind": "call_requires", "clause": "call to fill: the count n is not negative", "status": "proven" },
+    { "function": "identity", "kind": "let_refinement", "clause": "m: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "let_refinement", "clause": "m: each element: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "forall k in 0..i: forall c in 0..n: (k == c implies m[k][c] == 1) and (k != c implies m[k][c] == 0) (when the loop starts)", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "0 <= j and j <= n (when the loop starts)", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "forall k in 0..i: forall c in 0..n: (k == c implies m[k][c] == 1) and (k != c implies m[k][c] == 0) (when the loop starts)", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "forall c in 0..j: (i == c implies m[i][c] == 1) and (i != c implies m[i][c] == 0) (when the loop starts)", "status": "proven" },
+    { "function": "identity", "kind": "index_in_range", "clause": "index i is within the array", "status": "proven" },
+    { "function": "identity", "kind": "index_in_range", "clause": "index j is within the array", "status": "proven" },
+    { "function": "identity", "kind": "let_refinement", "clause": "m: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "let_refinement", "clause": "m: each element: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "index_in_range", "clause": "index i is within the array", "status": "proven" },
+    { "function": "identity", "kind": "index_in_range", "clause": "index j is within the array", "status": "proven" },
+    { "function": "identity", "kind": "let_refinement", "clause": "m: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "let_refinement", "clause": "m: each element: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "0 <= j and j <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "forall k in 0..i: forall c in 0..n: (k == c implies m[k][c] == 1) and (k != c implies m[k][c] == 0) (after each pass of the loop)", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "forall c in 0..j: (i == c implies m[i][c] == 1) and (i != c implies m[i][c] == 0) (after each pass of the loop)", "status": "proven" },
+    { "function": "identity", "kind": "termination", "clause": "decreases n - j gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "identity", "kind": "loop_invariant", "clause": "forall k in 0..i: forall c in 0..n: (k == c implies m[k][c] == 1) and (k != c implies m[k][c] == 0) (after each pass of the loop)", "status": "proven" },
+    { "function": "identity", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "identity", "kind": "return_refinement", "clause": "the result: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "return_refinement", "clause": "the result: each element: its length is n", "status": "proven" },
+    { "function": "identity", "kind": "ensures", "clause": "forall i in 0..n: forall j in 0..n: (i == j implies result[i][j] == 1) and (i != j implies result[i][j] == 0)", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

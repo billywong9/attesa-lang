@@ -1,0 +1,30 @@
+module task
+
+pub fn largest<n: Size>(a: Array<Int, n>) -> Int
+  intent:  "Return the largest element of a non-empty array."
+  effects: none
+  requires: n > 0
+  ensures: forall i in 0..n: a[i] <= result
+  ensures: exists i in 0..n: a[i] == result
+  examples:
+    largest([3, 9, 4]) == 9
+    largest([-2]) == -2
+{
+  var best = a[0]
+  var bi = 0
+  var i = 1
+  while i < n
+    invariant: 1 <= i and i <= n
+    invariant: 0 <= bi and bi < i
+    invariant: a[bi] == best
+    invariant: forall k in 0..i: a[k] <= best
+    decreases: n - i
+  {
+    if a[i] > best {
+      best = a[i]
+      bi = i
+    }
+    i = i + 1
+  }
+  best
+}

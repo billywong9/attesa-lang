@@ -1,0 +1,39 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 14,
+    "proven": 14,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 1,
+    "examples_failed": 0,
+    "generate_ms": 0.17,
+    "solver_ms": 13.35,
+    "total_ms": 13.65
+  },
+  "functions": [
+    { "name": "argmax", "proven": 14, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "argmax", "kind": "loop_invariant", "clause": "1 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "argmax", "kind": "loop_invariant", "clause": "0 <= best and best < n (when the loop starts)", "status": "proven" },
+    { "function": "argmax", "kind": "loop_invariant", "clause": "forall k in 0..i: a[k] <= a[best] (when the loop starts)", "status": "proven" },
+    { "function": "argmax", "kind": "loop_invariant", "clause": "forall k in 0..best: a[k] < a[best] (when the loop starts)", "status": "proven" },
+    { "function": "argmax", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "argmax", "kind": "index_in_range", "clause": "index best is within a", "status": "proven" },
+    { "function": "argmax", "kind": "loop_invariant", "clause": "1 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "argmax", "kind": "loop_invariant", "clause": "0 <= best and best < n (after each pass of the loop)", "status": "proven" },
+    { "function": "argmax", "kind": "loop_invariant", "clause": "forall k in 0..i: a[k] <= a[best] (after each pass of the loop)", "status": "proven" },
+    { "function": "argmax", "kind": "loop_invariant", "clause": "forall k in 0..best: a[k] < a[best] (after each pass of the loop)", "status": "proven" },
+    { "function": "argmax", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "argmax", "kind": "ensures", "clause": "0 <= result and result < n", "status": "proven" },
+    { "function": "argmax", "kind": "ensures", "clause": "forall i in 0..n: a[i] <= a[result]", "status": "proven" },
+    { "function": "argmax", "kind": "ensures", "clause": "forall i in 0..result: a[i] < a[result]", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

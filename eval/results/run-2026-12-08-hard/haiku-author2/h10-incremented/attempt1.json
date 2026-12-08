@@ -1,0 +1,38 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 13,
+    "proven": 13,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 1,
+    "examples_failed": 0,
+    "generate_ms": 0.18,
+    "solver_ms": 15.94,
+    "total_ms": 16.20
+  },
+  "functions": [
+    { "name": "incremented", "proven": 13, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "incremented", "kind": "let_refinement", "clause": "out: its length is n", "status": "proven" },
+    { "function": "incremented", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "incremented", "kind": "loop_invariant", "clause": "forall k in 0..i: out[k] == a[k] + 1 (when the loop starts)", "status": "proven" },
+    { "function": "incremented", "kind": "loop_invariant", "clause": "forall k in i..n: out[k] == a[k] (when the loop starts)", "status": "proven" },
+    { "function": "incremented", "kind": "index_in_range", "clause": "index i is within out", "status": "proven" },
+    { "function": "incremented", "kind": "index_in_range", "clause": "index i is within the array", "status": "proven" },
+    { "function": "incremented", "kind": "let_refinement", "clause": "out: its length is n", "status": "proven" },
+    { "function": "incremented", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "incremented", "kind": "loop_invariant", "clause": "forall k in 0..i: out[k] == a[k] + 1 (after each pass of the loop)", "status": "proven" },
+    { "function": "incremented", "kind": "loop_invariant", "clause": "forall k in i..n: out[k] == a[k] (after each pass of the loop)", "status": "proven" },
+    { "function": "incremented", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "incremented", "kind": "return_refinement", "clause": "the result: its length is n", "status": "proven" },
+    { "function": "incremented", "kind": "ensures", "clause": "forall i in 0..n: result[i] == a[i] + 1", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

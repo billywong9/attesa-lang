@@ -1,0 +1,40 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 2,
+    "obligations": 14,
+    "proven": 14,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 1,
+    "examples_failed": 0,
+    "generate_ms": 0.28,
+    "solver_ms": 14.24,
+    "total_ms": 14.73
+  },
+  "functions": [
+    { "name": "dot_to", "proven": 6, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false },
+    { "name": "dot", "proven": 8, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "obligations": [
+    { "function": "dot_to", "kind": "call_requires", "clause": "call to dot_to: argument a: its length is n", "status": "proven" },
+    { "function": "dot_to", "kind": "call_requires", "clause": "call to dot_to: argument b: its length is n", "status": "proven" },
+    { "function": "dot_to", "kind": "call_requires", "clause": "call to dot_to: 0 <= k and k <= n", "status": "proven" },
+    { "function": "dot_to", "kind": "termination", "clause": "decreases k gets smaller at the recursive call and stays non-negative", "status": "proven" },
+    { "function": "dot_to", "kind": "index_in_range", "clause": "index k - 1 is within a", "status": "proven" },
+    { "function": "dot_to", "kind": "index_in_range", "clause": "index k - 1 is within b", "status": "proven" },
+    { "function": "dot", "kind": "loop_invariant", "clause": "0 <= i and i <= n (when the loop starts)", "status": "proven" },
+    { "function": "dot", "kind": "loop_invariant", "clause": "total == dot_to(a, b, i) (when the loop starts)", "status": "proven" },
+    { "function": "dot", "kind": "index_in_range", "clause": "index i is within a", "status": "proven" },
+    { "function": "dot", "kind": "index_in_range", "clause": "index i is within b", "status": "proven" },
+    { "function": "dot", "kind": "loop_invariant", "clause": "0 <= i and i <= n (after each pass of the loop)", "status": "proven" },
+    { "function": "dot", "kind": "loop_invariant", "clause": "total == dot_to(a, b, i) (after each pass of the loop)", "status": "proven" },
+    { "function": "dot", "kind": "termination", "clause": "decreases n - i gets smaller on each pass of the loop and stays non-negative", "status": "proven" },
+    { "function": "dot", "kind": "ensures", "clause": "result == dot_to(a, b, n)", "status": "proven" }
+  ],
+  "diagnostics": [
+
+  ]
+}

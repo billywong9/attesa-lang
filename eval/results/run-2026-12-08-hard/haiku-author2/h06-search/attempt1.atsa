@@ -1,0 +1,35 @@
+module task
+
+pub fn search<n: Size>(a: Array<Int, n>, wanted: Int) -> Int
+  intent:   "Find a value in an array sorted in increasing order by halving the range searched. Return its position, or -1 if it is absent."
+  effects:  none
+  requires: forall i in 0..n: forall j in i..n: a[i] <= a[j]
+  ensures:  -1 <= result and result < n
+  ensures:  result >= 0 implies a[result] == wanted
+  ensures:  result == -1 implies forall i in 0..n: a[i] != wanted
+  examples:
+    search([1, 3, 5, 7, 9], 7) == 3
+    search([1, 3, 5, 7, 9], 4) == -1
+{
+  var lo = 0
+  var hi = n
+  var pos = -1
+  while lo < hi and pos == -1
+    invariant: 0 <= lo and lo <= hi and hi <= n
+    invariant: -1 <= pos and pos < n
+    invariant: pos >= 0 implies a[pos] == wanted
+    invariant: forall k in 0..lo: a[k] < wanted
+    invariant: forall k in hi..n: a[k] > wanted
+    decreases: if pos == -1 then hi - lo else 0
+  {
+    let mid = lo + (hi - lo) / 2
+    if a[mid] < wanted {
+      lo = mid + 1
+    } else if a[mid] > wanted {
+      hi = mid
+    } else {
+      pos = mid
+    }
+  }
+  pos
+}
