@@ -1,0 +1,30 @@
+module task
+
+type Money = Int where self >= 0
+
+type Account = {
+  id: Int,
+  balance: Money,
+}
+
+type Outcome =
+  | Paid { account: Account }
+  | Refused { shortfall: Money }
+
+pub fn withdraw(account: Account, amount: Money) -> Outcome
+  intent:  "Take an amount from an account, or say how much is missing."
+  effects: none
+  ensures: match result {
+             Paid { account: after } => after.id == account.id and after.balance == account.balance - amount,
+             Refused { shortfall } => shortfall > 0 and shortfall == amount - account.balance,
+           }
+  examples:
+    withdraw(Account { id: 1, balance: 50 }, 20) == Paid { account: Account { id: 1, balance: 30 } }
+    withdraw(Account { id: 1, balance: 50 }, 80) == Refused { shortfall: 30 }
+{
+  if amount <= account.balance {
+    Paid { account: account with { balance: account.balance - amount } }
+  } else {
+    Refused { shortfall: amount - account.balance }
+  }
+}

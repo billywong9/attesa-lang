@@ -1,0 +1,29 @@
+module task
+
+type Vector<n: Size> = Array<F64, n>
+type Matrix<m: Size, n: Size> = Array<Vector<n>, m>
+
+pub fn outer<m: Size, n: Size>(a: Vector<m>, b: Vector<n>) -> Matrix<m, n>
+  intent:  "Return the matrix whose element in row i and column j is a[i] times b[j]."
+  effects: none
+  examples:
+    outer([1.0, 2.0], [3.0, 4.0, 5.0]) == [[3.0, 4.0, 5.0], [6.0, 8.0, 10.0]]
+{
+  var out: Matrix<m, n> = fill(m, fill(n, 0.0))
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    decreases: m - i
+  {
+    var j = 0
+    while j < n
+      invariant: 0 <= j and j <= n
+      decreases: n - j
+    {
+      out[i][j] = a[i] * b[j]
+      j = j + 1
+    }
+    i = i + 1
+  }
+  out
+}

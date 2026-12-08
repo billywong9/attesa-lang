@@ -1,0 +1,23 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": false,
+  "summary": {
+    "functions": 1,
+    "obligations": 17,
+    "proven": 16,
+    "runtime_checked": 0,
+    "failed": 1,
+    "examples_run": 3,
+    "examples_failed": 0,
+    "generate_ms": 0.23,
+    "solver_ms": 13.53,
+    "total_ms": 14.82
+  },
+  "functions": [
+    { "name": "running_total", "proven": 16, "runtime_checked": 0, "failed": 1, "errors": 1, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+    { "code": "E0402", "severity": "error", "kind": "not_proven", "function": "running_total", "line": 18, "message": "the loop invariant could not be proven: the solver found a possible counterexample, which could not be confirmed by running it", "clause": "i > 0 implies out[0] == a[0] (after each pass of the loop)", "counterexample": { "a": "[8365]" }, "counterexample_confirmed": false, "suggestions": ["a loop invariant may say too little: after a loop, only its invariants and the failed condition are known", "if the invariant is true but not proven, it may be too weak to prove itself: add what else stays true on every pass", "or correct the invariant or the loop body", "or move the module to level: checked to enforce this at runtime"] }
+  ]
+}

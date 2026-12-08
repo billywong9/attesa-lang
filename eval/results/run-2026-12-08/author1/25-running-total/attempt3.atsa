@@ -1,0 +1,28 @@
+module task
+
+pub fn running_total<n: Size>(a: Array<Int, n>) -> Array<Int, n>
+  intent:  "Element i of the result is the sum of elements 0 to i of the input."
+  effects: none
+  ensures: n > 0 implies result[0] == a[0]
+  ensures: n > 1 implies result[n - 1] == result[n - 2] + a[n - 1]
+  examples:
+    running_total([1, 2, 3]) == [1, 3, 6]
+    running_total([5]) == [5]
+    running_total([2, -2, 4, 0]) == [2, 0, 4, 4]
+{
+  var out: Array<Int, n> = fill(n, 0)
+  var total = 0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: i > 0 implies out[0] == a[0]
+    invariant: i > 0 implies out[i - 1] == total
+    invariant: i > 1 implies out[i - 1] == out[i - 2] + a[i - 1]
+    decreases: n - i
+  {
+    total = total + a[i]
+    out[i] = total
+    i = i + 1
+  }
+  out
+}

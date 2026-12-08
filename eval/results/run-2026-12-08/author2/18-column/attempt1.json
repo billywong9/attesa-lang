@@ -1,0 +1,23 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 10,
+    "proven": 10,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 1,
+    "examples_failed": 0,
+    "generate_ms": 0.13,
+    "solver_ms": 13.93,
+    "total_ms": 14.17
+  },
+  "functions": [
+    { "name": "column", "proven": 10, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+
+  ]
+}

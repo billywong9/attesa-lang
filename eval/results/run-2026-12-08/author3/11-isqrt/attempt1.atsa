@@ -1,0 +1,29 @@
+module task
+
+type Natural = Int where self >= 0
+
+pub fn isqrt(n: Natural) -> Natural
+  intent:  "Return the largest whole number whose square does not exceed n."
+  effects: none
+  ensures: result * result <= n and n < (result + 1) * (result + 1)
+  examples:
+    isqrt(17) == 4
+    isqrt(16) == 4
+    isqrt(0) == 0
+{
+  var r: Natural = 0
+  var lo = 0
+  var hi = 1
+  while hi <= n
+    invariant: lo == r * r
+    invariant: hi == (r + 1) * (r + 1)
+    invariant: hi == lo + 2 * r + 1
+    invariant: lo <= n
+    decreases: n - lo
+  {
+    lo = hi
+    hi = hi + 2 * r + 3
+    r = r + 1
+  }
+  r
+}

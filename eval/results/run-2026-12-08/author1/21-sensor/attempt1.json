@@ -1,0 +1,23 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 2,
+    "proven": 2,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 0,
+    "examples_failed": 0,
+    "generate_ms": 0.04,
+    "solver_ms": 12.03,
+    "total_ms": 12.08
+  },
+  "functions": [
+    { "name": "smoothed_reading", "proven": 2, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+    { "code": "W0702", "severity": "warning", "kind": "missing_examples", "function": "smoothed_reading", "line": 7, "message": "public function 'smoothed_reading' has no examples", "suggestions": ["add an examples clause with at least one concrete call"] }
+  ]
+}

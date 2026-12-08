@@ -1,0 +1,15 @@
+module task
+
+extern fn read_sensor() -> Int
+  effects: [io.sensor]
+  ensures: 0 <= result and result <= 1000
+
+pub fn smoothed_reading() -> Int
+  intent:  "Read the sensor twice and return the average of the two readings, rounded down."
+  effects: [io.sensor]
+  ensures: 0 <= result and result <= 1000
+{
+  let first = read_sensor()
+  let second = read_sensor()
+  (first + second) / 2
+}

@@ -1,0 +1,23 @@
+module task
+
+type Vector<n: Size> = Array<F64, n>
+type Matrix<m: Size, n: Size> = Array<Vector<n>, m>
+
+pub fn column<m: Size, n: Size>(a: Matrix<m, n>, j: Int) -> Vector<m>
+  intent:   "Return column j of a matrix as a vector."
+  effects:  none
+  requires: 0 <= j and j < n
+  examples:
+    column([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], 1) == [2.0, 4.0, 6.0]
+{
+  var out: Array<F64, m> = fill(m, 0.0)
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    decreases: m - i
+  {
+    out[i] = a[i][j]
+    i = i + 1
+  }
+  out
+}

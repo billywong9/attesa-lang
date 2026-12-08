@@ -1,0 +1,30 @@
+module task
+
+pub fn median(a: Int, b: Int, c: Int) -> Int
+  intent:  "Return the middle one of three numbers."
+  effects: none
+  ensures: result == a or result == b or result == c
+  ensures: (result >= a and result >= b) or (result >= a and result >= c) or (result >= b and result >= c)
+  ensures: (result <= a and result <= b) or (result <= a and result <= c) or (result <= b and result <= c)
+  examples:
+    median(3, 9, 5) == 5
+    median(2, 2, 7) == 2
+{
+  if a <= b {
+    if b <= c {
+      b
+    } else if a <= c {
+      c
+    } else {
+      a
+    }
+  } else {
+    if a <= c {
+      a
+    } else if b <= c {
+      c
+    } else {
+      b
+    }
+  }
+}

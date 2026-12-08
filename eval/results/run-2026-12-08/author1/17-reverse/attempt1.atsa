@@ -1,0 +1,19 @@
+module task
+
+pub fn reverse<n: Size>(a: Array<F64, n>) -> Array<F64, n>
+  intent:  "Return the elements in the opposite order."
+  effects: none
+  examples:
+    reverse([1.0, 2.0, 3.0]) == [3.0, 2.0, 1.0]
+{
+  var out: Array<F64, n> = fill(n, 0.0)
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    out[i] = a[n - 1 - i]
+    i = i + 1
+  }
+  out
+}

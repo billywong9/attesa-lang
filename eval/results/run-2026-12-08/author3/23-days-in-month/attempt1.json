@@ -1,0 +1,23 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 4,
+    "proven": 4,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 5,
+    "examples_failed": 0,
+    "generate_ms": 0.07,
+    "solver_ms": 15.92,
+    "total_ms": 16.07
+  },
+  "functions": [
+    { "name": "days_in_month", "proven": 4, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+
+  ]
+}

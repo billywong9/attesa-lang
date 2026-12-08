@@ -1,0 +1,23 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 19,
+    "proven": 19,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 3,
+    "examples_failed": 0,
+    "generate_ms": 0.24,
+    "solver_ms": 13.32,
+    "total_ms": 13.83
+  },
+  "functions": [
+    { "name": "running_total", "proven": 19, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+
+  ]
+}

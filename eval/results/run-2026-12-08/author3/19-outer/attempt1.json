@@ -1,0 +1,23 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 18,
+    "proven": 18,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 1,
+    "examples_failed": 0,
+    "generate_ms": 0.24,
+    "solver_ms": 15.82,
+    "total_ms": 16.24
+  },
+  "functions": [
+    { "name": "outer", "proven": 18, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+
+  ]
+}

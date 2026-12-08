@@ -1,0 +1,23 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": true,
+  "summary": {
+    "functions": 1,
+    "obligations": 3,
+    "proven": 3,
+    "runtime_checked": 0,
+    "failed": 0,
+    "examples_run": 2,
+    "examples_failed": 0,
+    "generate_ms": 0.05,
+    "solver_ms": 11.28,
+    "total_ms": 11.36
+  },
+  "functions": [
+    { "name": "sign", "proven": 3, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+
+  ]
+}

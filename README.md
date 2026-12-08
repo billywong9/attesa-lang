@@ -278,6 +278,8 @@ The checker has no Rust dependencies outside the standard library.
 | `src/main.rs` | Command line and output formats |
 | `examples/` | Example modules, including six that are meant to fail |
 | `tests/` | End-to-end tests over the examples |
+| `docs/guide.md` | A guide to writing Attesa, for an author new to the language |
+| `eval/` | The AI-author test: tasks, harness and results |
 
 ## Next steps
 

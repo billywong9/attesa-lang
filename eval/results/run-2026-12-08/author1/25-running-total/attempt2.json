@@ -1,0 +1,25 @@
+{
+  "module": "task",
+  "level": "proven",
+  "ok": false,
+  "summary": {
+    "functions": 2,
+    "obligations": 23,
+    "proven": 21,
+    "runtime_checked": 0,
+    "failed": 2,
+    "examples_run": 3,
+    "examples_failed": 0,
+    "generate_ms": 0.67,
+    "solver_ms": 22.65,
+    "total_ms": 25.38
+  },
+  "functions": [
+    { "name": "sum_to", "proven": 3, "runtime_checked": 0, "failed": 0, "errors": 0, "deferred": 0, "skipped": false },
+    { "name": "running_total", "proven": 18, "runtime_checked": 0, "failed": 2, "errors": 2, "deferred": 0, "skipped": false }
+  ],
+  "diagnostics": [
+    { "code": "E0402", "severity": "error", "kind": "not_proven", "function": "running_total", "line": 29, "message": "the loop invariant could not be proven: the solver found a possible counterexample, which could not be confirmed by running it", "clause": "total == sum_to(a, i) (after each pass of the loop)", "suggestions": ["a loop invariant may say too little: after a loop, only its invariants and the failed condition are known", "if the invariant is true but not proven, it may be too weak to prove itself: add what else stays true on every pass", "or correct the invariant or the loop body", "or move the module to level: checked to enforce this at runtime"] },
+    { "code": "E0402", "severity": "error", "kind": "not_proven", "function": "running_total", "line": 17, "message": "the postcondition could not be proven: the solver found a possible counterexample, which could not be confirmed by running it", "clause": "n > 0 implies result[n - 1] == sum_to(a, n)", "suggestions": ["a loop invariant may say too little: after a loop, only its invariants and the failed condition are known", "fix the body of 'running_total' so the guarantee holds", "or add a requires clause that excludes the failing inputs", "or move the module to level: checked to enforce this at runtime"] }
+  ]
+}
