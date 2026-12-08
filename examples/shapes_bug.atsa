@@ -1,0 +1,48 @@
+// Three mistakes with records and sum types that the checker should reject.
+module shapes_bug
+  level: proven
+
+type Natural = Int where self >= 0
+
+type Range = {
+  low: Int,
+  high: Int,
+} where self.low <= self.high
+
+type Shape =
+  | Square { side: Natural }
+  | Rectangle { width: Natural, height: Natural }
+
+// Mistake 1: shrinking can push the upper end below the lower end.
+pub fn shrink(r: Range, by: Natural) -> Range
+  intent:  "Pull in the upper end of a range."
+  effects: none
+  examples:
+    shrink(Range { low: 0, high: 5 }, 3) == Range { low: 0, high: 2 }
+{
+  r with { high: r.high - by }
+}
+
+// Mistake 2: a side length must not be negative.
+pub fn square_of(side: Int) -> Shape
+  intent:  "Build a square."
+  effects: none
+  examples:
+    square_of(3) == Square { side: 3 }
+{
+  Square { side: side }
+}
+
+// Mistake 3: the claim about rectangles is wrong.
+pub fn perimeter(s: Shape) -> Natural
+  intent:  "Return the distance around a shape."
+  effects: none
+  ensures: result % 4 == 0
+  examples:
+    perimeter(Square { side: 2 }) == 8
+{
+  match s {
+    Square { side } => 4 * side,
+    Rectangle { width, height } => 2 * (width + height),
+  }
+}

@@ -79,3 +79,84 @@ fn interpreter_evaluates_and_enforces_contracts() {
     assert!(!ok);
     assert!(text.contains("contract broken"), "{}", text);
 }
+
+/// Check source text given inline, by writing it to a temporary file.
+fn check_text(name: &str, src: &str) -> (bool, String) {
+    let path = std::env::temp_dir().join(format!("attesa_test_{}_{}.atsa", name, std::process::id()));
+    std::fs::write(&path, src).expect("the temporary file should be writable");
+    let out = Command::new(env!("CARGO_BIN_EXE_attesa"))
+        .args(["check", path.to_str().unwrap(), "--json"])
+        .output()
+        .expect("the checker should run");
+    let _ = std::fs::remove_file(&path);
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[test]
+fn transfer_from_the_specification_is_fully_proven() {
+    let (ok, json) = check("transfer");
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"proven\": 18,"), "{}", json);
+    assert!(json.contains("\"failed\": 0,"), "{}", json);
+    assert!(json.contains("\"examples_run\": 6,"), "{}", json);
+    assert!(json.contains("\"examples_failed\": 0,"), "{}", json);
+}
+
+#[test]
+fn record_conditions_and_spec_functions_are_proven() {
+    let (ok, json) = check("shapes");
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"failed\": 0,"), "{}", json);
+}
+
+#[test]
+fn record_and_variant_mistakes_are_refuted_with_structured_counterexamples() {
+    let (ok, json) = check("shapes_bug");
+    assert!(!ok);
+    // Each of the three planted mistakes is confirmed by running it.
+    assert_eq!(json.matches("\"code\": \"E0401\"").count(), 3, "{}", json);
+    assert!(json.contains("Range requires self.low <= self.high"), "{}", json);
+    assert!(json.contains("\"counterexample\": { \"side\": -1 }"), "{}", json);
+    assert!(json.contains("\"s\": \"Rectangle {"), "{}", json);
+    // Downstream echoes of a confirmed failure are deferred, not reported.
+    assert!(!json.contains("\"code\": \"E0402\""), "{}", json);
+}
+
+#[test]
+fn a_match_must_cover_every_variant() {
+    let (ok, json) = check_text(
+        "exhaustive",
+        "type Light = | Red | Amber | Green\n\
+         fn go(l: Light) -> Bool\n  effects: none\n{\n  match l {\n    Red => false,\n    Green => true,\n  }\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("match is not exhaustive: no arm for Amber"), "{}", json);
+}
+
+#[test]
+fn a_spec_function_cannot_be_called_from_ordinary_code() {
+    let (ok, json) = check_text(
+        "speccall",
+        "spec fn double(x: Int) -> Int\n  effects: none\n{\n  x + x\n}\n\
+         fn twice(x: Int) -> Int\n  effects: none\n  ensures: result == double(x)\n{\n  double(x)\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("\"code\": \"E0303\""), "{}", json);
+}
+
+#[test]
+fn a_spec_function_is_transparent_inside_contracts() {
+    let (ok, json) = check_text(
+        "spectransparent",
+        "spec fn double(x: Int) -> Int\n  effects: none\n{\n  x + x\n}\n\
+         fn twice(x: Int) -> Int\n  effects: none\n  ensures: result == double(x)\n{\n  2 * x\n}\n",
+    );
+    assert!(ok, "{}", json);
+}
+
+#[test]
+fn recursive_types_are_reported_as_unsupported() {
+    let (ok, json) = check_text("rectype", "type Node = { value: Int, next: Node }\n");
+    assert!(!ok);
+    assert!(json.contains("recursive types are not supported yet"), "{}", json);
+}

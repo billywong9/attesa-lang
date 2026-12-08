@@ -1,0 +1,78 @@
+// The transfer example from the design specification (section 2), using
+// records, sum types and match. The pure core is proven for every input.
+module payments
+  level: proven
+
+type Money = Int where self >= 0
+
+type Account = {
+  id: Int,
+  balance: Money,
+}
+
+type TransferError =
+  | SameAccount
+  | InsufficientFunds { shortfall: Money }
+
+type TransferResult =
+  | Done { from: Account, to: Account }
+  | Failed { error: TransferError }
+
+pub fn transfer(from: Account, to: Account, amount: Money) -> TransferResult
+  intent:   "Move money between two accounts without creating or losing any."
+  effects:  none
+  requires: amount > 0
+  ensures:  match result {
+              Done { from: f, to: t } =>
+                f.balance + t.balance == from.balance + to.balance
+                and f.balance == from.balance - amount
+                and f.id == from.id and t.id == to.id,
+              Failed { error } => from.id == to.id or from.balance < amount,
+            }
+  examples:
+    transfer(Account { id: 1, balance: 100 }, Account { id: 2, balance: 0 }, 30)
+      == Done { from: Account { id: 1, balance: 70 }, to: Account { id: 2, balance: 30 } }
+    transfer(Account { id: 1, balance: 10 }, Account { id: 2, balance: 0 }, 30)
+      == Failed { error: InsufficientFunds { shortfall: 20 } }
+    transfer(Account { id: 1, balance: 10 }, Account { id: 1, balance: 10 }, 5)
+      == Failed { error: SameAccount }
+{
+  if from.id == to.id {
+    Failed { error: SameAccount }
+  } else if from.balance < amount {
+    Failed { error: InsufficientFunds { shortfall: amount - from.balance } }
+  } else {
+    Done {
+      from: from with { balance: from.balance - amount },
+      to: to with { balance: to.balance + amount },
+    }
+  }
+}
+
+pub fn total_after(from: Account, to: Account, amount: Money) -> Money
+  intent:   "Return the combined balance of two accounts after attempting a transfer."
+  effects:  none
+  requires: amount > 0
+  ensures:  result == from.balance + to.balance
+  examples:
+    total_after(Account { id: 1, balance: 100 }, Account { id: 2, balance: 5 }, 30) == 105
+{
+  match transfer(from, to, amount) {
+    Done { from: f, to: t } => f.balance + t.balance,
+    Failed { error } => from.balance + to.balance,
+  }
+}
+
+pub fn describe(error: TransferError) -> Int
+  intent:  "Return how much more money a failed transfer needed, or zero."
+  effects: none
+  ensures: result >= 0
+  examples:
+    describe(InsufficientFunds { shortfall: 20 }) == 20
+    describe(SameAccount) == 0
+{
+  match error {
+    SameAccount => 0,
+    InsufficientFunds { shortfall } => shortfall,
+  }
+}

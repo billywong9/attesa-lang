@@ -1,0 +1,78 @@
+// A record with a condition of its own, and a sum type with match.
+module shapes
+  level: proven
+
+type Natural = Int where self >= 0
+
+// A range is only valid when its ends are in order.
+type Range = {
+  low: Int,
+  high: Int,
+} where self.low <= self.high
+
+type Shape =
+  | Square { side: Natural }
+  | Rectangle { width: Natural, height: Natural }
+
+pub fn width(r: Range) -> Natural
+  intent:  "Return the distance between the ends of a range."
+  effects: none
+  examples:
+    width(Range { low: 2, high: 9 }) == 7
+{
+  r.high - r.low
+}
+
+// A spec function exists only for contracts. The prover sees its definition.
+spec fn length(r: Range) -> Int
+  effects: none
+{
+  r.high - r.low
+}
+
+pub fn widen(r: Range, by: Natural) -> Range
+  intent:  "Extend the upper end of a range."
+  effects: none
+  ensures: length(result) == length(r) + by
+  ensures: result.low == r.low
+  examples:
+    widen(Range { low: 0, high: 5 }, 3) == Range { low: 0, high: 8 }
+{
+  r with { high: r.high + by }
+}
+
+pub fn span(a: Int, b: Int) -> Range
+  intent:  "Build the range between two numbers given in either order."
+  effects: none
+  ensures: result.low <= a and a <= result.high
+  examples:
+    span(9, 2) == Range { low: 2, high: 9 }
+{
+  if a <= b { Range { low: a, high: b } } else { Range { low: b, high: a } }
+}
+
+pub fn area(s: Shape) -> Natural
+  intent:  "Return the area of a shape."
+  effects: none
+  examples:
+    area(Square { side: 3 }) == 9
+    area(Rectangle { width: 2, height: 5 }) == 10
+{
+  match s {
+    Square { side } => side * side,
+    Rectangle { width, height } => width * height,
+  }
+}
+
+pub fn is_square(s: Shape) -> Bool
+  intent:  "Say whether a shape has equal sides."
+  effects: none
+  examples:
+    is_square(Rectangle { width: 4, height: 4 })
+    not is_square(Rectangle { width: 4, height: 5 })
+{
+  match s {
+    Square { side } => true,
+    Rectangle { width, height } => width == height,
+  }
+}

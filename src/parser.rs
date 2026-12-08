@@ -6,17 +6,24 @@ use crate::lexer::{Tok, Token};
 pub type PResult<T> = Result<T, (usize, String)>;
 
 const CLAUSES: [&str; 6] = ["intent", "effects", "requires", "ensures", "decreases", "examples"];
-const ITEM_WORDS: [&str; 4] = ["fn", "type", "pub", "extern"];
+const ITEM_WORDS: [&str; 5] = ["fn", "type", "pub", "extern", "spec"];
 
 pub struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
     pos: usize,
+    /// Set while parsing an `if` condition or a `match` subject, where a
+    /// `{` after a capitalised name starts a block, not a record literal.
+    no_lit: bool,
+}
+
+fn capitalised(s: &str) -> bool {
+    s.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
 }
 
 impl<'a> Parser<'a> {
     pub fn new(src: &'a str, toks: Vec<Token>) -> Self {
-        Parser { src, toks, pos: 0 }
+        Parser { src, toks, pos: 0, no_lit: false }
     }
 
     fn peek(&self) -> &Tok {
@@ -150,7 +157,11 @@ impl<'a> Parser<'a> {
             }
             if self.is_kw("type") {
                 m.types.push(self.type_def()?);
-            } else if self.is_kw("pub") || self.is_kw("extern") || self.is_kw("fn") {
+            } else if self.is_kw("pub")
+                || self.is_kw("extern")
+                || self.is_kw("spec")
+                || self.is_kw("fn")
+            {
                 m.fns.push(self.fn_def()?);
             } else {
                 return self.err(format!("expected 'type' or 'fn', found {}", self.describe()));
@@ -168,14 +179,129 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Field declarations, after the opening '{' has been consumed.
+    fn field_decls(&mut self) -> PResult<Vec<(String, Ty)>> {
+        let mut out = vec![];
+        while !self.is_sym("}") {
+            let f = self.ident()?;
+            self.expect_sym(":")?;
+            let t = self.ty()?;
+            out.push((f, t));
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        self.expect_sym("}")?;
+        if out.is_empty() {
+            return self.err("a record or variant needs at least one field".into());
+        }
+        Ok(out)
+    }
+
     fn type_def(&mut self) -> PResult<TypeDef> {
         let line = self.line();
         self.next(); // 'type'
         let name = self.ident()?;
+        if !capitalised(&name) {
+            return self.err(format!("type names start with a capital letter: '{}'", name));
+        }
         self.expect_sym("=")?;
-        let base = self.ty()?;
-        let pred = if self.eat_kw("where") { Some(self.expr()?) } else { None };
-        Ok(TypeDef { name, base, pred, line })
+        let starts_sum = self.is_sym("|")
+            || (matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Sym("|")));
+        let kind = if self.eat_sym("{") {
+            TypeKind::Record(self.field_decls()?)
+        } else if starts_sum {
+            self.eat_sym("|");
+            let mut variants = vec![];
+            loop {
+                let vline = self.line();
+                let vname = self.ident()?;
+                if !capitalised(&vname) {
+                    return self
+                        .err(format!("variant names start with a capital letter: '{}'", vname));
+                }
+                let fields = if self.is_sym("{") && self.line() == vline {
+                    self.next();
+                    self.field_decls()?
+                } else {
+                    vec![]
+                };
+                variants.push(Variant { name: vname, fields });
+                if !self.eat_sym("|") {
+                    break;
+                }
+            }
+            TypeKind::Sum(variants)
+        } else {
+            TypeKind::Alias(self.ty()?)
+        };
+        let pred = if self.eat_kw("where") {
+            if matches!(kind, TypeKind::Sum(_)) {
+                return self.err("a 'where' condition is not supported on a sum type".into());
+            }
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        Ok(TypeDef { name, kind, pred, line })
+    }
+
+    /// `field: value` pairs, after the opening '{' has been consumed.
+    fn inits(&mut self) -> PResult<Vec<(String, Expr)>> {
+        let saved = self.no_lit;
+        self.no_lit = false;
+        let mut out = vec![];
+        while !self.is_sym("}") {
+            let f = self.ident()?;
+            self.expect_sym(":")?;
+            let v = self.expr()?;
+            out.push((f, v));
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        self.expect_sym("}")?;
+        self.no_lit = saved;
+        Ok(out)
+    }
+
+    fn pattern(&mut self) -> PResult<Pattern> {
+        let name = self.ident()?;
+        if name == "_" {
+            return Ok(Pattern::Wildcard);
+        }
+        let mut binds = vec![];
+        if self.eat_sym("{") {
+            while !self.is_sym("}") {
+                let f = self.ident()?;
+                let b = if self.eat_sym(":") { self.ident()? } else { f.clone() };
+                binds.push((f, b));
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+            self.expect_sym("}")?;
+        }
+        Ok(Pattern::Variant(name, binds))
+    }
+
+    fn postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            if self.is_sym(".") {
+                self.next();
+                let f = self.ident()?;
+                e = Expr::Field(Box::new(e), f);
+            } else if self.is_kw("with") && matches!(self.peek_at(1), Tok::Sym("{")) {
+                let line = self.line();
+                self.next();
+                self.next();
+                let ups = self.inits()?;
+                e = Expr::With(Box::new(e), ups, line);
+            } else {
+                return Ok(e);
+            }
+        }
     }
 
     fn clause(&mut self, checked: bool) -> PResult<Clause> {
@@ -226,6 +352,10 @@ impl<'a> Parser<'a> {
         let line = self.line();
         let is_pub = self.eat_kw("pub");
         let is_extern = self.eat_kw("extern");
+        let is_spec = self.eat_kw("spec");
+        if is_extern && is_spec {
+            return self.err("a function cannot be both extern and spec".into());
+        }
         if !self.eat_kw("fn") {
             return self.err(format!("expected 'fn', found {}", self.describe()));
         }
@@ -258,6 +388,7 @@ impl<'a> Parser<'a> {
             body: None,
             is_extern,
             is_pub,
+            is_spec,
             line,
         };
 
@@ -304,9 +435,21 @@ impl<'a> Parser<'a> {
 
     fn block(&mut self) -> PResult<Expr> {
         self.expect_sym("{")?;
+        let saved = self.no_lit;
+        self.no_lit = false;
         let e = self.block_body()?;
+        self.no_lit = saved;
         self.expect_sym("}")?;
         Ok(e)
+    }
+
+    /// An expression in a position where '{' must start a block.
+    fn subject(&mut self) -> PResult<Expr> {
+        let saved = self.no_lit;
+        self.no_lit = true;
+        let e = self.expr();
+        self.no_lit = saved;
+        e
     }
 
     fn block_body(&mut self) -> PResult<Expr> {
@@ -407,7 +550,7 @@ impl<'a> Parser<'a> {
             let e = self.unary()?;
             return Ok(Expr::Unary(UnOp::Neg, Box::new(e)));
         }
-        self.primary()
+        self.postfix()
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -418,10 +561,14 @@ impl<'a> Parser<'a> {
             }
             Tok::Sym("(") => {
                 self.next();
+                let saved = self.no_lit;
+                self.no_lit = false;
                 let e = self.expr()?;
+                self.no_lit = saved;
                 self.expect_sym(")")?;
                 Ok(e)
             }
+            Tok::Sym("{") => self.block(),
             Tok::Ident(id) => match id.as_str() {
                 "true" => {
                     self.next();
@@ -433,7 +580,7 @@ impl<'a> Parser<'a> {
                 }
                 "if" => {
                     self.next();
-                    let c = self.expr()?;
+                    let c = self.subject()?;
                     let t = self.block()?;
                     if !self.eat_kw("else") {
                         return self.err("'if' needs an 'else' branch".into());
@@ -441,11 +588,37 @@ impl<'a> Parser<'a> {
                     let e = if self.is_kw("if") { self.primary()? } else { self.block()? };
                     Ok(Expr::If(Box::new(c), Box::new(t), Box::new(e)))
                 }
+                "match" => {
+                    self.next();
+                    let subject = self.subject()?;
+                    self.expect_sym("{")?;
+                    let saved = self.no_lit;
+                    self.no_lit = false;
+                    let mut arms = vec![];
+                    while !self.is_sym("}") {
+                        let pat = self.pattern()?;
+                        self.expect_sym("=>")?;
+                        let body = self.expr()?;
+                        arms.push(Arm { pat, body });
+                        if !self.eat_sym(",") {
+                            break;
+                        }
+                    }
+                    self.no_lit = saved;
+                    self.expect_sym("}")?;
+                    Ok(Expr::Match(Box::new(subject), arms))
+                }
                 _ => {
                     let t = self.next();
-                    // A call's '(' must sit on the same line as the name, so a
-                    // parenthesised expression on the next line is not swallowed.
-                    if self.is_sym("(") && self.line() == t.line {
+                    // A record literal's '{' and a call's '(' must sit on the same
+                    // line as the name, so a block or a parenthesised expression on
+                    // the next line is not swallowed.
+                    if capitalised(&id) && self.is_sym("{") && !self.no_lit && self.line() == t.line
+                    {
+                        self.next();
+                        let fields = self.inits()?;
+                        Ok(Expr::Record(id, fields, t.line))
+                    } else if self.is_sym("(") && self.line() == t.line {
                         self.next();
                         let mut args = vec![];
                         while !self.is_sym(")") {

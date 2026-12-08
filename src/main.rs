@@ -4,6 +4,7 @@
 //!   attesa eval  <file> "<expression>"
 
 mod ast;
+mod ctx;
 mod interp;
 mod lexer;
 mod parser;
@@ -48,7 +49,10 @@ fn diag_json(d: &Diag) -> String {
         let kv: Vec<String> = d
             .counterexample
             .iter()
-            .map(|(k, v)| format!("{}: {}", json_str(k), v))
+            .map(|(k, v)| {
+                let scalar = v == "true" || v == "false" || v.parse::<i128>().is_ok();
+                format!("{}: {}", json_str(k), if scalar { v.clone() } else { json_str(v) })
+            })
             .collect();
         parts.push(format!("\"counterexample\": {{ {} }}", kv.join(", ")));
     }
@@ -93,12 +97,13 @@ fn print_json(r: &Report) {
         .iter()
         .map(|f| {
             format!(
-                "    {{ \"name\": {}, \"proven\": {}, \"runtime_checked\": {}, \"failed\": {}, \"errors\": {}, \"skipped\": {} }}",
+                "    {{ \"name\": {}, \"proven\": {}, \"runtime_checked\": {}, \"failed\": {}, \"errors\": {}, \"deferred\": {}, \"skipped\": {} }}",
                 json_str(&f.name),
                 f.proven,
                 f.checked,
                 f.failed,
                 f.errors,
+                f.deferred,
                 f.skipped
             )
         })
@@ -131,6 +136,9 @@ fn print_text(r: &Report) {
         }
         if f.failed > 0 {
             detail.push_str(&format!(", {} failed", f.failed));
+        }
+        if f.deferred > 0 {
+            detail.push_str(&format!(", {} deferred", f.deferred));
         }
         if f.errors > f.failed {
             detail.push_str(&format!(", {} other error(s)", f.errors - f.failed));
@@ -276,15 +284,8 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let mut fns = HashMap::new();
-            let mut types = HashMap::new();
-            for f in &module.fns {
-                fns.insert(f.name.clone(), f);
-            }
-            for t in &module.types {
-                types.insert(t.name.clone(), t);
-            }
-            let mut it = interp::Interp::new(&fns, &types, 1_000_000);
+            let (ctx, _) = ctx::Ctx::build(&module);
+            let mut it = interp::Interp::new(&ctx, 1_000_000);
             match it.eval(&expr, &HashMap::new(), "eval") {
                 Ok(v) => {
                     println!("{}", interp::val_text(&v));

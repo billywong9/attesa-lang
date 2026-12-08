@@ -3,13 +3,18 @@
 //! the module's strictness level.
 
 use crate::ast::*;
+use crate::ctx::Ctx;
 use crate::interp::{val_text, Interp, RunErr, Val};
 use crate::smt::{parse_all, run_z3, value_text, S};
 use std::collections::HashMap;
 use std::time::Instant;
 
-pub type Fns<'a> = HashMap<String, &'a FnDef>;
-pub type Types<'a> = HashMap<String, &'a TypeDef>;
+/// Names in scope while translating: solver term and base type.
+type Env = HashMap<String, (String, Ty)>;
+
+fn tenv_of(env: &Env) -> HashMap<String, Ty> {
+    env.iter().map(|(k, (_, t))| (k.clone(), t.clone())).collect()
+}
 
 #[derive(Debug, Clone)]
 pub struct Diag {
@@ -57,6 +62,9 @@ pub struct FnSummary {
     pub failed: usize,
     /// Error diagnostics attributed to this function, of any kind.
     pub errors: usize,
+    /// Unproven obligations not reported because the function already has a
+    /// confirmed failure, which is the likely cause.
+    pub deferred: usize,
     pub skipped: bool,
 }
 
@@ -78,25 +86,98 @@ impl Report {
     }
 }
 
-pub fn base_ty(types: &Types, ty: &Ty) -> Ty {
-    let mut t = ty.clone();
-    for _ in 0..32 {
-        let next = match &t {
-            Ty::Named(n) => match types.get(n) {
-                Some(td) => td.base.clone(),
-                None => return t,
-            },
-            _ => return t,
-        };
-        t = next;
+fn sort(ctx: &Ctx, t: &Ty) -> String {
+    match ctx.base(t) {
+        Ty::Int => "Int".into(),
+        Ty::Bool => "Bool".into(),
+        Ty::Named(n) => format!("T_{}", n),
     }
-    t
 }
 
-fn smt_ty(t: &Ty) -> &'static str {
-    match t {
-        Ty::Bool => "Bool",
-        _ => "Int",
+/// Solver declarations for every record and sum type, in dependency order.
+fn datatype_decls(ctx: &Ctx, order: &[&TypeDef]) -> String {
+    let mut out = String::new();
+    for td in order {
+        match &td.kind {
+            TypeKind::Alias(_) => {}
+            TypeKind::Record(fs) => {
+                let fields: Vec<String> = fs
+                    .iter()
+                    .map(|(f, t)| format!("(f_{}_{} {})", td.name, f, sort(ctx, t)))
+                    .collect();
+                out.push_str(&format!(
+                    "(declare-datatypes ((T_{} 0)) (((mk_{} {}))))\n",
+                    td.name,
+                    td.name,
+                    fields.join(" ")
+                ));
+            }
+            TypeKind::Sum(vs) => {
+                let ctors: Vec<String> = vs
+                    .iter()
+                    .map(|v| {
+                        let fields: Vec<String> = v
+                            .fields
+                            .iter()
+                            .map(|(f, t)| format!(" (a_{}_{} {})", v.name, f, sort(ctx, t)))
+                            .collect();
+                        format!("(c_{}{})", v.name, fields.join(""))
+                    })
+                    .collect();
+                out.push_str(&format!(
+                    "(declare-datatypes ((T_{} 0)) (({})))\n",
+                    td.name,
+                    ctors.join(" ")
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Turn a solver value into an interpreter value of the given type.
+fn val_from_s(ctx: &Ctx, ty: &Ty, s: &S) -> Option<Val> {
+    match ctx.base(ty) {
+        Ty::Int => value_text(s).parse::<i128>().ok().map(Val::Int),
+        Ty::Bool => match s {
+            S::A(a) if a == "true" => Some(Val::Bool(true)),
+            S::A(a) if a == "false" => Some(Val::Bool(false)),
+            _ => None,
+        },
+        Ty::Named(n) => {
+            let (head, args): (&str, &[S]) = match s {
+                S::A(a) => (a.as_str(), &[]),
+                S::L(v) => match v.first() {
+                    Some(S::A(a)) => (a.as_str(), &v[1..]),
+                    _ => return None,
+                },
+            };
+            let td = ctx.types.get(&n)?;
+            match &td.kind {
+                TypeKind::Record(fs) => {
+                    if head != format!("mk_{}", n) || args.len() != fs.len() {
+                        return None;
+                    }
+                    let mut vals = vec![];
+                    for ((f, fty), a) in fs.iter().zip(args) {
+                        vals.push((f.clone(), val_from_s(ctx, fty, a)?));
+                    }
+                    Some(Val::Record(n.clone(), vals))
+                }
+                TypeKind::Sum(vs) => {
+                    let v = vs.iter().find(|v| head == format!("c_{}", v.name))?;
+                    if args.len() != v.fields.len() {
+                        return None;
+                    }
+                    let mut vals = vec![];
+                    for ((f, fty), a) in v.fields.iter().zip(args) {
+                        vals.push((f.clone(), val_from_s(ctx, fty, a)?));
+                    }
+                    Some(Val::Variant(v.name.clone(), vals))
+                }
+                TypeKind::Alias(_) => None,
+            }
+        }
     }
 }
 
@@ -123,25 +204,38 @@ fn want(found: &Ty, expected: &Ty, what: &str) -> Result<(), String> {
     }
 }
 
-fn infer(e: &Expr, tenv: &HashMap<String, Ty>, fns: &Fns, types: &Types) -> Result<Ty, String> {
+fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> {
     Ok(match e {
         Expr::Int(_) => Ty::Int,
         Expr::Bool(_) => Ty::Bool,
         Expr::Var(n) => match tenv.get(n) {
             Some(t) => t.clone(),
-            None => return Err(format!("unknown name '{}'", n)),
+            None => match ctx.variants.get(n) {
+                Some((td, i)) => {
+                    if let TypeKind::Sum(vs) = &td.kind {
+                        if !vs[*i].fields.is_empty() {
+                            return Err(format!(
+                                "variant '{}' has fields: write {} {{ ... }}",
+                                n, n
+                            ));
+                        }
+                    }
+                    Ty::Named(td.name.clone())
+                }
+                None => return Err(format!("unknown name '{}'", n)),
+            },
         },
         Expr::Unary(UnOp::Neg, a) => {
-            want(&infer(a, tenv, fns, types)?, &Ty::Int, "the operand of '-'")?;
+            want(&infer(a, tenv, ctx)?, &Ty::Int, "the operand of '-'")?;
             Ty::Int
         }
         Expr::Unary(UnOp::Not, a) => {
-            want(&infer(a, tenv, fns, types)?, &Ty::Bool, "the operand of 'not'")?;
+            want(&infer(a, tenv, ctx)?, &Ty::Bool, "the operand of 'not'")?;
             Ty::Bool
         }
         Expr::Binary(op, a, b) => {
-            let ta = infer(a, tenv, fns, types)?;
-            let tb = infer(b, tenv, fns, types)?;
+            let ta = infer(a, tenv, ctx)?;
+            let tb = infer(b, tenv, ctx)?;
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
                     want(&ta, &Ty::Int, "the left side of an arithmetic operator")?;
@@ -171,7 +265,7 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, fns: &Fns, types: &Types) -> Resu
             }
         }
         Expr::Call(name, args, _) => {
-            let f = match fns.get(name) {
+            let f = match ctx.fns.get(name) {
                 Some(f) => *f,
                 None => return Err(format!("unknown function '{}'", name)),
             };
@@ -184,8 +278,8 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, fns: &Fns, types: &Types) -> Resu
                 ));
             }
             for (a, (pn, pt)) in args.iter().zip(&f.params) {
-                let ta = infer(a, tenv, fns, types)?;
-                let expected = base_ty(types, pt);
+                let ta = infer(a, tenv, ctx)?;
+                let expected = ctx.base(pt);
                 if ta != expected {
                     return Err(format!(
                         "argument '{}' of '{}' must be {}, found {}",
@@ -196,12 +290,12 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, fns: &Fns, types: &Types) -> Resu
                     ));
                 }
             }
-            base_ty(types, &f.ret)
+            ctx.base(&f.ret)
         }
         Expr::If(c, t, el) => {
-            want(&infer(c, tenv, fns, types)?, &Ty::Bool, "an 'if' condition")?;
-            let tt = infer(t, tenv, fns, types)?;
-            let te = infer(el, tenv, fns, types)?;
+            want(&infer(c, tenv, ctx)?, &Ty::Bool, "an 'if' condition")?;
+            let tt = infer(t, tenv, ctx)?;
+            let te = infer(el, tenv, ctx)?;
             if tt != te {
                 return Err(format!(
                     "the branches of 'if' differ: {} and {}",
@@ -212,9 +306,9 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, fns: &Fns, types: &Types) -> Resu
             tt
         }
         Expr::Let(n, ann, v, rest) => {
-            let tv = infer(v, tenv, fns, types)?;
+            let tv = infer(v, tenv, ctx)?;
             if let Some(a) = ann {
-                let ba = base_ty(types, a);
+                let ba = ctx.base(a);
                 if ba != tv {
                     return Err(format!(
                         "'{}' is declared {} but its value is {}",
@@ -226,35 +320,180 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, fns: &Fns, types: &Types) -> Resu
             }
             let mut env2 = tenv.clone();
             env2.insert(n.clone(), tv);
-            infer(rest, &env2, fns, types)?
+            infer(rest, &env2, ctx)?
+        }
+        Expr::Record(name, inits, _) => {
+            let (owner, decl, _) = match ctx.literal_fields(name) {
+                Some(x) => x,
+                None => return Err(format!("'{}' is not a record type or a variant", name)),
+            };
+            for (f, e) in inits {
+                let fty = match decl.iter().find(|(n, _)| n == f) {
+                    Some((_, t)) => ctx.base(t),
+                    None => return Err(format!("'{}' has no field '{}'", name, f)),
+                };
+                if inits.iter().filter(|(n, _)| n == f).count() > 1 {
+                    return Err(format!("field '{}' is given twice", f));
+                }
+                let te = infer(e, tenv, ctx)?;
+                if te != fty {
+                    return Err(format!(
+                        "field '{}' of '{}' must be {}, found {}",
+                        f,
+                        name,
+                        ty_name(&fty),
+                        ty_name(&te)
+                    ));
+                }
+            }
+            for (f, _) in decl.iter() {
+                if !inits.iter().any(|(n, _)| n == f) {
+                    return Err(format!("'{}' is missing the field '{}'", name, f));
+                }
+            }
+            Ty::Named(owner.name.clone())
+        }
+        Expr::Field(a, f) => {
+            let ta = infer(a, tenv, ctx)?;
+            let (_, fs) = match ctx.record_fields(&ta) {
+                Some(x) => x,
+                None => return Err(format!("{} is not a record, so it has no field '{}'", ty_name(&ta), f)),
+            };
+            match fs.iter().find(|(n, _)| n == f) {
+                Some((_, t)) => ctx.base(t),
+                None => return Err(format!("{} has no field '{}'", ty_name(&ta), f)),
+            }
+        }
+        Expr::With(a, ups, _) => {
+            let ta = infer(a, tenv, ctx)?;
+            let (_, fs) = match ctx.record_fields(&ta) {
+                Some(x) => x,
+                None => return Err(format!("'with' needs a record, found {}", ty_name(&ta))),
+            };
+            for (f, e) in ups {
+                let fty = match fs.iter().find(|(n, _)| n == f) {
+                    Some((_, t)) => ctx.base(t),
+                    None => return Err(format!("{} has no field '{}'", ty_name(&ta), f)),
+                };
+                let te = infer(e, tenv, ctx)?;
+                if te != fty {
+                    return Err(format!(
+                        "field '{}' must be {}, found {}",
+                        f,
+                        ty_name(&fty),
+                        ty_name(&te)
+                    ));
+                }
+            }
+            ta
+        }
+        Expr::Match(subject, arms) => {
+            let ts = infer(subject, tenv, ctx)?;
+            let (td, vs) = match ctx.sum_variants(&ts) {
+                Some(x) => x,
+                None => {
+                    return Err(format!(
+                        "'match' needs a value of a sum type, found {}",
+                        ty_name(&ts)
+                    ))
+                }
+            };
+            let mut seen = vec![false; vs.len()];
+            let mut wildcard = false;
+            let mut out: Option<Ty> = None;
+            for arm in arms {
+                if wildcard {
+                    return Err("this match arm can never be reached: it follows '_'".into());
+                }
+                let mut env2 = tenv.clone();
+                match &arm.pat {
+                    Pattern::Wildcard => wildcard = true,
+                    Pattern::Variant(vn, binds) => {
+                        let i = match vs.iter().position(|v| &v.name == vn) {
+                            Some(i) => i,
+                            None => {
+                                return Err(format!("'{}' is not a variant of {}", vn, td.name))
+                            }
+                        };
+                        if seen[i] {
+                            return Err(format!("variant '{}' is matched twice", vn));
+                        }
+                        seen[i] = true;
+                        for (f, b) in binds {
+                            match vs[i].fields.iter().find(|(n, _)| n == f) {
+                                Some((_, t)) => {
+                                    env2.insert(b.clone(), ctx.base(t));
+                                }
+                                None => {
+                                    return Err(format!("variant '{}' has no field '{}'", vn, f))
+                                }
+                            }
+                        }
+                    }
+                }
+                let tb = infer(&arm.body, &env2, ctx)?;
+                match &out {
+                    None => out = Some(tb),
+                    Some(o) => {
+                        if *o != tb {
+                            return Err(format!(
+                                "the arms of 'match' differ: {} and {}",
+                                ty_name(o),
+                                ty_name(&tb)
+                            ));
+                        }
+                    }
+                }
+            }
+            if !wildcard {
+                let missing: Vec<String> = vs
+                    .iter()
+                    .zip(&seen)
+                    .filter(|(_, s)| !**s)
+                    .map(|(v, _)| v.name.clone())
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "match is not exhaustive: no arm for {}",
+                        missing.join(", ")
+                    ));
+                }
+            }
+            match out {
+                Some(t) => t,
+                None => return Err("'match' has no arms".into()),
+            }
         }
     })
 }
 
-fn known(types: &Types, t: &Ty) -> Result<Ty, String> {
-    match base_ty(types, t) {
-        Ty::Named(n) => Err(format!("unknown type '{}'", n)),
+fn known(ctx: &Ctx, t: &Ty) -> Result<Ty, String> {
+    match ctx.base(t) {
+        Ty::Named(n) if !ctx.types.contains_key(&n) => Err(format!("unknown type '{}'", n)),
         b => Ok(b),
     }
 }
 
-fn typecheck_fn(f: &FnDef, fns: &Fns, types: &Types) -> Result<(), String> {
+fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
+    if f.is_spec && !f.effects.is_empty() {
+        return Err("a spec function must have no effects".into());
+    }
     let mut tenv = HashMap::new();
     for (p, t) in &f.params {
         if p == "result" || p == "self" {
             return Err(format!("'{}' cannot be used as a parameter name", p));
         }
-        tenv.insert(p.clone(), known(types, t)?);
+        tenv.insert(p.clone(), known(ctx, t)?);
     }
-    let ret = known(types, &f.ret)?;
+    let ret = known(ctx, &f.ret)?;
     for c in &f.requires {
-        want(&infer(&c.expr, &tenv, fns, types)?, &Ty::Bool, "a requires clause")?;
+        want(&infer(&c.expr, &tenv, ctx)?, &Ty::Bool, "a requires clause")?;
     }
     if let Some(d) = &f.decreases {
-        want(&infer(d, &tenv, fns, types)?, &Ty::Int, "a decreases measure")?;
+        want(&infer(d, &tenv, ctx)?, &Ty::Int, "a decreases measure")?;
     }
     if let Some(b) = &f.body {
-        let tb = infer(b, &tenv, fns, types)?;
+        let tb = infer(b, &tenv, ctx)?;
         if tb != ret {
             return Err(format!(
                 "the body produces {} but the function returns {}",
@@ -266,11 +505,11 @@ fn typecheck_fn(f: &FnDef, fns: &Fns, types: &Types) -> Result<(), String> {
     let mut renv = tenv.clone();
     renv.insert("result".into(), ret);
     for c in &f.ensures {
-        want(&infer(&c.expr, &renv, fns, types)?, &Ty::Bool, "an ensures clause")?;
+        want(&infer(&c.expr, &renv, ctx)?, &Ty::Bool, "an ensures clause")?;
     }
     let empty = HashMap::new();
     for c in &f.examples {
-        want(&infer(&c.expr, &empty, fns, types)?, &Ty::Bool, "an example")?;
+        want(&infer(&c.expr, &empty, ctx)?, &Ty::Bool, "an example")?;
     }
     Ok(())
 }
@@ -289,7 +528,7 @@ struct Obligation {
 
 struct Work<'a> {
     f: &'a FnDef,
-    /// (source name, solver name, base type)
+    /// (source name, solver name, declared type)
     params: Vec<(String, String, Ty)>,
     decls: Vec<String>,
     assumptions: Vec<String>,
@@ -298,10 +537,9 @@ struct Work<'a> {
 }
 
 struct Sym<'a, 'b> {
-    fns: &'b Fns<'a>,
-    types: &'b Types<'a>,
+    ctx: &'b Ctx<'a>,
     cur: &'a FnDef,
-    penv: HashMap<String, String>,
+    penv: Env,
     fresh: usize,
     decls: Vec<String>,
     facts: Vec<String>,
@@ -316,13 +554,21 @@ impl<'a, 'b> Sym<'a, 'b> {
     fn fresh(&mut self, ty: &Ty) -> String {
         self.fresh += 1;
         let n = format!("v{}", self.fresh);
-        self.decls.push(format!("(declare-const {} {})", n, smt_ty(ty)));
+        self.decls.push(format!("(declare-const {} {})", n, sort(self.ctx, ty)));
         n
     }
 
-    /// Refinement predicates of a type applied to a term: (text, solver term).
-    fn preds(&mut self, ty: &Ty, term: &str, depth: usize) -> Vec<(String, String)> {
-        let types = self.types;
+    fn pred_term(&mut self, pred: &Expr, self_ty: Ty, term: &str, depth: usize) -> String {
+        let mut env = Env::new();
+        env.insert("self".to_string(), (term.to_string(), self_ty));
+        self.sym(pred, &env, "true", true, depth + 1)
+    }
+
+    /// Everything a well-formed value of a type satisfies, applied to a term:
+    /// its refinements, those of its fields, and any record condition.
+    /// Returns (text, solver term) pairs.
+    fn wf(&mut self, ty: &Ty, term: &str, depth: usize) -> Vec<(String, String)> {
+        let ctx = self.ctx;
         let mut out = vec![];
         let mut t = ty.clone();
         for _ in 0..32 {
@@ -330,17 +576,46 @@ impl<'a, 'b> Sym<'a, 'b> {
                 Ty::Named(n) => n.clone(),
                 _ => break,
             };
-            let td: &'a TypeDef = match types.get(&name) {
-                Some(td) => *td,
+            let td: &'a TypeDef = match ctx.types.get(&name) {
+                Some(td) => td,
                 None => break,
             };
-            if let Some(p) = &td.pred {
-                let mut env = HashMap::new();
-                env.insert("self".to_string(), term.to_string());
-                let s = self.sym(p, &env, "true", true, depth + 1);
-                out.push((format!("{} requires {}", name, fmt_expr(p)), s));
+            match &td.kind {
+                TypeKind::Alias(b) => {
+                    if let Some(p) = &td.pred {
+                        let s = self.pred_term(p, ctx.base(b), term, depth);
+                        out.push((format!("{} requires {}", name, fmt_expr(p)), s));
+                    }
+                    t = b.clone();
+                }
+                TypeKind::Record(fs) => {
+                    for (f, fty) in fs {
+                        let ft = format!("(f_{}_{} {})", name, f, term);
+                        for (txt, s) in self.wf(fty, &ft, depth) {
+                            out.push((format!("field {}: {}", f, txt), s));
+                        }
+                    }
+                    if let Some(p) = &td.pred {
+                        let s = self.pred_term(p, Ty::Named(name.clone()), term, depth);
+                        out.push((format!("{} requires {}", name, fmt_expr(p)), s));
+                    }
+                    break;
+                }
+                TypeKind::Sum(vs) => {
+                    for v in vs {
+                        for (f, fty) in &v.fields {
+                            let ft = format!("(a_{}_{} {})", v.name, f, term);
+                            for (txt, s) in self.wf(fty, &ft, depth) {
+                                out.push((
+                                    format!("{}.{}: {}", v.name, f, txt),
+                                    format!("(=> ((_ is c_{}) {}) {})", v.name, term, s),
+                                ));
+                            }
+                        }
+                    }
+                    break;
+                }
             }
-            t = td.base.clone();
         }
         out
     }
@@ -357,17 +632,48 @@ impl<'a, 'b> Sym<'a, 'b> {
         });
     }
 
+    /// Obligations for building a record or variant from the given field terms.
+    #[allow(clippy::too_many_arguments)]
+    fn oblige_built(
+        &mut self,
+        owner: &'a TypeDef,
+        name: &str,
+        decl: &'a [(String, Ty)],
+        terms: &HashMap<String, String>,
+        only: Option<&[(String, Expr)]>,
+        whole: &str,
+        line: usize,
+        pc: &str,
+        depth: usize,
+    ) {
+        for (f, fty) in decl {
+            if let Some(only) = only {
+                if !only.iter().any(|(n, _)| n == f) {
+                    continue;
+                }
+            }
+            let term = terms.get(f).cloned().unwrap_or_else(|| "0".into());
+            for (txt, goal) in self.wf(fty, &term, depth) {
+                self.oblige("field_refinement", format!("{}.{}: {}", name, f, txt), line, pc, goal);
+            }
+        }
+        if let (TypeKind::Record(_), Some(p)) = (&owner.kind, &owner.pred) {
+            let goal = self.pred_term(p, Ty::Named(owner.name.clone()), whole, depth);
+            self.oblige(
+                "field_refinement",
+                format!("{} requires {}", owner.name, fmt_expr(p)),
+                line,
+                pc,
+                goal,
+            );
+        }
+    }
+
     /// Translate an expression to a solver term, collecting obligations.
     /// `pc` is the condition under which this expression is reached.
     /// In `spec` mode (inside contracts) no obligations are raised.
-    fn sym(
-        &mut self,
-        e: &Expr,
-        env: &HashMap<String, String>,
-        pc: &str,
-        spec: bool,
-        depth: usize,
-    ) -> String {
+    fn sym(&mut self, e: &Expr, env: &Env, pc: &str, spec: bool, depth: usize) -> String {
+        let ctx = self.ctx;
         match e {
             Expr::Int(n) => {
                 if *n < 0 {
@@ -377,7 +683,16 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
             }
             Expr::Bool(b) => b.to_string(),
-            Expr::Var(n) => env.get(n).cloned().unwrap_or_else(|| "0".into()),
+            Expr::Var(n) => match env.get(n) {
+                Some((t, _)) => t.clone(),
+                None => {
+                    if ctx.variants.contains_key(n) {
+                        format!("c_{}", n)
+                    } else {
+                        "0".into()
+                    }
+                }
+            },
             Expr::Unary(UnOp::Neg, a) => format!("(- {})", self.sym(a, env, pc, spec, depth)),
             Expr::Unary(UnOp::Not, a) => format!("(not {})", self.sym(a, env, pc, spec, depth)),
             Expr::Binary(op, a, b) => {
@@ -434,44 +749,155 @@ impl<'a, 'b> Sym<'a, 'b> {
             }
             Expr::Let(n, ann, v, rest) => {
                 let tv = self.sym(v, env, pc, spec, depth);
-                if let (Some(ty), false) = (ann, spec) {
+                let ty = infer(v, &tenv_of(env), ctx).unwrap_or(Ty::Int);
+                if let (Some(aty), false) = (ann, spec) {
                     let line = self.cur.line;
-                    for (txt, goal) in self.preds(ty, &tv, depth) {
+                    for (txt, goal) in self.wf(aty, &tv, depth) {
                         self.oblige("let_refinement", format!("{}: {}", n, txt), line, pc, goal);
                     }
                 }
                 let mut env2 = env.clone();
-                env2.insert(n.clone(), tv);
+                env2.insert(n.clone(), (tv, ty));
                 self.sym(rest, &env2, pc, spec, depth)
+            }
+            Expr::Record(name, inits, line) => {
+                let (owner, decl, is_record) = match ctx.literal_fields(name) {
+                    Some(x) => x,
+                    None => return "0".into(),
+                };
+                let mut terms = HashMap::new();
+                for (f, e) in inits {
+                    terms.insert(f.clone(), self.sym(e, env, pc, spec, depth));
+                }
+                let args: Vec<String> = decl
+                    .iter()
+                    .map(|(f, _)| terms.get(f).cloned().unwrap_or_else(|| "0".into()))
+                    .collect();
+                let head = if is_record { format!("mk_{}", name) } else { format!("c_{}", name) };
+                let whole = if args.is_empty() { head } else { format!("({} {})", head, args.join(" ")) };
+                if !spec {
+                    self.oblige_built(owner, name, decl, &terms, None, &whole, *line, pc, depth);
+                }
+                whole
+            }
+            Expr::Field(a, f) => {
+                let ta = self.sym(a, env, pc, spec, depth);
+                let ty = infer(a, &tenv_of(env), ctx).unwrap_or(Ty::Int);
+                match ctx.record_fields(&ty) {
+                    Some((td, _)) => format!("(f_{}_{} {})", td.name, f, ta),
+                    None => "0".into(),
+                }
+            }
+            Expr::With(a, ups, line) => {
+                let ta = self.sym(a, env, pc, spec, depth);
+                let ty = infer(a, &tenv_of(env), ctx).unwrap_or(Ty::Int);
+                let (td, decl) = match ctx.record_fields(&ty) {
+                    Some(x) => x,
+                    None => return "0".into(),
+                };
+                let mut terms = HashMap::new();
+                for (f, _) in decl.iter() {
+                    terms.insert(f.clone(), format!("(f_{}_{} {})", td.name, f, ta));
+                }
+                for (f, e) in ups {
+                    let t = self.sym(e, env, pc, spec, depth);
+                    terms.insert(f.clone(), t);
+                }
+                let args: Vec<String> = decl.iter().map(|(f, _)| terms[f].clone()).collect();
+                let whole = format!("(mk_{} {})", td.name, args.join(" "));
+                if !spec {
+                    let name = td.name.clone();
+                    self.oblige_built(td, &name, decl, &terms, Some(ups), &whole, *line, pc, depth);
+                }
+                whole
+            }
+            Expr::Match(subject, arms) => {
+                let ts = self.sym(subject, env, pc, spec, depth);
+                let ty = infer(subject, &tenv_of(env), ctx).unwrap_or(Ty::Int);
+                let vs = match ctx.sum_variants(&ty) {
+                    Some((_, vs)) => vs,
+                    None => return "0".into(),
+                };
+                let mut conds: Vec<String> = vec![];
+                let mut bodies: Vec<String> = vec![];
+                for arm in arms {
+                    let (cond, env2) = match &arm.pat {
+                        Pattern::Wildcard => {
+                            let nots: Vec<String> =
+                                conds.iter().map(|c| format!("(not {})", c)).collect();
+                            (and_all(&nots), env.clone())
+                        }
+                        Pattern::Variant(vn, binds) => {
+                            let mut e2 = env.clone();
+                            if let Some(v) = vs.iter().find(|v| &v.name == vn) {
+                                for (f, b) in binds {
+                                    if let Some((_, fty)) = v.fields.iter().find(|(n, _)| n == f) {
+                                        e2.insert(
+                                            b.clone(),
+                                            (format!("(a_{}_{} {})", vn, f, ts), ctx.base(fty)),
+                                        );
+                                    }
+                                }
+                            }
+                            (format!("((_ is c_{}) {})", vn, ts), e2)
+                        }
+                    };
+                    let tb = self.sym(&arm.body, &env2, &and2(pc, &cond), spec, depth);
+                    conds.push(cond);
+                    bodies.push(tb);
+                }
+                let mut out = match bodies.last() {
+                    Some(b) => b.clone(),
+                    None => return "0".into(),
+                };
+                for i in (0..bodies.len() - 1).rev() {
+                    out = format!("(ite {} {} {})", conds[i], bodies[i], out);
+                }
+                out
             }
             Expr::Call(name, args, line) => {
                 let argt: Vec<String> =
                     args.iter().map(|a| self.sym(a, env, pc, spec, depth)).collect();
-                let fns = self.fns;
-                let callee: &'a FnDef = match fns.get(name) {
-                    Some(f) => *f,
+                let callee: &'a FnDef = match ctx.fns.get(name) {
+                    Some(f) => f,
                     None => return "0".into(),
                 };
-                let ret = base_ty(self.types, &callee.ret);
+                let ret = ctx.base(&callee.ret);
                 let r = self.fresh(&ret);
                 if depth > MAX_CONTRACT_DEPTH {
                     // Deep inside nested contracts: treat the call as opaque.
                     return r;
                 }
-                let mut cenv = HashMap::new();
-                for ((p, _), t) in callee.params.iter().zip(&argt) {
-                    cenv.insert(p.clone(), t.clone());
+                let mut cenv = Env::new();
+                for ((p, pty), t) in callee.params.iter().zip(&argt) {
+                    cenv.insert(p.clone(), (t.clone(), ctx.base(pty)));
                 }
                 // What the callee demands of its caller.
                 let mut pre: Vec<(String, String)> = vec![];
                 for ((p, ty), t) in callee.params.iter().zip(&argt) {
-                    for (txt, term) in self.preds(ty, t, depth) {
+                    for (txt, term) in self.wf(ty, t, depth) {
                         pre.push((format!("argument {}: {}", p, txt), term));
                     }
                 }
                 for c in &callee.requires {
                     let t = self.sym(&c.expr, &cenv, "true", true, depth + 1);
                     pre.push((c.text.clone(), t));
+                }
+                if !spec && callee.is_spec && !self.cur.is_spec {
+                    let cur = self.cur;
+                    let mut d = Diag::new(
+                        "E0303",
+                        "error",
+                        "spec_call_outside_contract",
+                        &cur.name,
+                        *line,
+                        format!(
+                            "'{}' is a spec function, so it can only be called inside contracts or other spec functions",
+                            name
+                        ),
+                    );
+                    d.suggestions.push(format!("remove 'spec' from '{}' to make it an ordinary function", name));
+                    self.errors.push(d);
                 }
                 if !spec {
                     let cur = self.cur;
@@ -549,11 +975,16 @@ impl<'a, 'b> Sym<'a, 'b> {
                     }
                 }
                 // What the caller may assume about the result.
-                cenv.insert("result".into(), r.clone());
+                cenv.insert("result".into(), (r.clone(), ret));
                 let mut post: Vec<String> =
-                    self.preds(&callee.ret, &r, depth).into_iter().map(|(_, t)| t).collect();
+                    self.wf(&callee.ret, &r, depth).into_iter().map(|(_, t)| t).collect();
                 for c in &callee.ensures {
                     post.push(self.sym(&c.expr, &cenv, "true", true, depth + 1));
+                }
+                // A spec function is transparent: callers may use its definition.
+                if let (true, Some(body)) = (callee.is_spec, &callee.body) {
+                    let bt = self.sym(body, &cenv, "true", true, depth + 1);
+                    post.push(format!("(= {} {})", r, bt));
                 }
                 let post = and_all(&post);
                 if post != "true" {
@@ -567,12 +998,11 @@ impl<'a, 'b> Sym<'a, 'b> {
     }
 }
 
-fn generate<'a>(f: &'a FnDef, fns: &Fns<'a>, types: &Types<'a>, diags: &mut Vec<Diag>) -> Work<'a> {
+fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> {
     let mut s = Sym {
-        fns,
-        types,
+        ctx,
         cur: f,
-        penv: HashMap::new(),
+        penv: Env::new(),
         fresh: 0,
         decls: vec![],
         facts: vec![],
@@ -582,17 +1012,16 @@ fn generate<'a>(f: &'a FnDef, fns: &Fns<'a>, types: &Types<'a>, diags: &mut Vec<
     };
     let mut params = vec![];
     for (p, ty) in &f.params {
-        let b = base_ty(types, ty);
         let name = format!("p_{}", p);
-        s.decls.push(format!("(declare-const {} {})", name, smt_ty(&b)));
-        s.penv.insert(p.clone(), name.clone());
-        params.push((p.clone(), name, b));
+        s.decls.push(format!("(declare-const {} {})", name, sort(ctx, ty)));
+        s.penv.insert(p.clone(), (name.clone(), ctx.base(ty)));
+        params.push((p.clone(), name, ty.clone()));
     }
     let penv = s.penv.clone();
     let mut assumptions = vec![];
     for (p, ty) in &f.params {
-        let term = penv[p].clone();
-        for (_, t) in s.preds(ty, &term, 0) {
+        let term = penv[p].0.clone();
+        for (_, t) in s.wf(ty, &term, 0) {
             assumptions.push(t);
         }
     }
@@ -602,14 +1031,13 @@ fn generate<'a>(f: &'a FnDef, fns: &Fns<'a>, types: &Types<'a>, diags: &mut Vec<
     }
     let body = f.body.as_ref().expect("generate is only called for functions with a body");
     let body_t = s.sym(body, &penv, "true", false, 0);
-    let ret = base_ty(types, &f.ret);
-    s.decls.push(format!("(declare-const res_ {})", smt_ty(&ret)));
+    s.decls.push(format!("(declare-const res_ {})", sort(ctx, &f.ret)));
     s.facts.push(format!("(= res_ {})", body_t));
-    for (txt, goal) in s.preds(&f.ret, "res_", 0) {
+    for (txt, goal) in s.wf(&f.ret, "res_", 0) {
         s.oblige("return_refinement", format!("the result: {}", txt), f.line, "true", goal);
     }
     let mut renv = penv.clone();
-    renv.insert("result".into(), "res_".into());
+    renv.insert("result".into(), ("res_".into(), ctx.base(&f.ret)));
     for c in &f.ensures {
         let goal = s.sym(&c.expr, &renv, "true", true, 0);
         s.obls.push(Obligation {
@@ -662,6 +1090,7 @@ fn kind_label(kind: &str) -> &'static str {
         "call_requires" => "precondition of a call",
         "division_by_zero" => "division",
         "let_refinement" => "refinement of a local",
+        "field_refinement" => "condition on a constructed value",
         "termination" => "termination",
         _ => "obligation",
     }
@@ -682,6 +1111,10 @@ fn suggestions_for(kind: &str, f: &FnDef, level: Level) -> Vec<String> {
             "or add a requires clause stating the divisor is not zero".to_string(),
         ],
         "let_refinement" => vec!["guard the binding, or drop the refined type".to_string()],
+        "field_refinement" => vec![
+            "guard the construction with an 'if' that establishes the condition".to_string(),
+            format!("or add the condition to the requires of '{}'", f.name),
+        ],
         "termination" => vec!["choose a decreases measure that shrinks on every recursive call".to_string()],
         _ => vec![],
     };
@@ -694,44 +1127,39 @@ fn suggestions_for(kind: &str, f: &FnDef, level: Level) -> Vec<String> {
 pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
     let t0 = Instant::now();
     let mut diags: Vec<Diag> = vec![];
-    let mut fns: Fns = HashMap::new();
-    let mut types: Types = HashMap::new();
-    for td in &m.types {
-        if types.insert(td.name.clone(), td).is_some() {
-            diags.push(Diag::new(
-                "E0201",
-                "error",
-                "type_error",
-                "",
-                td.line,
-                format!("type '{}' is defined twice", td.name),
-            ));
-        }
+    let (ctx, dup_errors) = Ctx::build(m);
+    for (line, msg) in dup_errors {
+        diags.push(Diag::new("E0201", "error", "type_error", "", line, msg));
     }
-    for f in &m.fns {
-        if fns.insert(f.name.clone(), f).is_some() {
-            diags.push(Diag::new(
-                "E0201",
-                "error",
-                "type_error",
-                &f.name,
-                f.line,
-                format!("function '{}' is defined twice", f.name),
-            ));
+    let order = match ctx.type_order(m) {
+        Ok(o) => o,
+        Err((line, msg)) => {
+            diags.push(Diag::new("E0201", "error", "type_error", "", line, msg));
+            vec![]
         }
-    }
-    for td in &m.types {
-        let res = known(&types, &td.base).and_then(|b| match &td.pred {
-            Some(p) => {
+    };
+    if diags.is_empty() {
+        for td in &m.types {
+            let self_ty = match &td.kind {
+                TypeKind::Alias(b) => ctx.base(b),
+                _ => Ty::Named(td.name.clone()),
+            };
+            if let Some(p) = &td.pred {
                 let mut env = HashMap::new();
-                env.insert("self".to_string(), b);
-                infer(p, &env, &fns, &types)
-                    .and_then(|t| want(&t, &Ty::Bool, "a type's where condition"))
+                env.insert("self".to_string(), self_ty);
+                let res = infer(p, &env, &ctx)
+                    .and_then(|t| want(&t, &Ty::Bool, "a type's where condition"));
+                if let Err(msg) = res {
+                    diags.push(Diag::new(
+                        "E0201",
+                        "error",
+                        "type_error",
+                        "",
+                        td.line,
+                        format!("type '{}': {}", td.name, msg),
+                    ));
+                }
             }
-            None => Ok(()),
-        });
-        if let Err(msg) = res {
-            diags.push(Diag::new("E0201", "error", "type_error", "", td.line, format!("type '{}': {}", td.name, msg)));
         }
     }
     let types_ok = diags.is_empty();
@@ -764,24 +1192,40 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             d.suggestions.push("add an examples clause with at least one concrete call".into());
             diags.push(d);
         }
-        let ok = match typecheck_fn(f, &fns, &types) {
-            Ok(()) => types_ok,
-            Err(msg) => {
-                diags.push(Diag::new("E0201", "error", "type_error", &f.name, f.line, msg));
-                false
+        let ok = if !types_ok {
+            false
+        } else {
+            match typecheck_fn(f, &ctx) {
+                Ok(()) => true,
+                Err(msg) => {
+                    diags.push(Diag::new("E0201", "error", "type_error", &f.name, f.line, msg));
+                    false
+                }
             }
         };
         typed_ok.insert(f.name.clone(), ok);
         if ok && f.body.is_some() {
-            works.push(generate(f, &fns, &types, &mut diags));
+            works.push(generate(f, &ctx, &mut diags));
         } else if f.body.is_some() {
-            summaries.push(FnSummary { name: f.name.clone(), proven: 0, checked: 0, failed: 0, errors: 0, skipped: true });
+            summaries.push(FnSummary {
+                name: f.name.clone(),
+                proven: 0,
+                checked: 0,
+                failed: 0,
+                errors: 0,
+                deferred: 0,
+                skipped: true,
+            });
         }
     }
 
     let mut script = format!("(set-option :timeout {})\n", timeout_ms);
+    script.push_str(&datatype_decls(&ctx, &order));
     for w in &works {
         script.push_str(&script_for(w));
+    }
+    if std::env::var("ATTESA_DUMP_SMT").is_ok() {
+        eprintln!("{}", script);
     }
     let gen_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -805,13 +1249,22 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
     let status = |s: &Option<S>| -> String {
         match s {
             Some(S::A(a)) => a.clone(),
-            _ => "missing".into(),
+            Some(S::L(_)) => "an error".into(),
+            None => "nothing".into(),
         }
     };
 
     for w in &works {
         let f = w.f;
-        let mut sum = FnSummary { name: f.name.clone(), proven: 0, checked: 0, failed: 0, errors: 0, skipped: false };
+        let mut sum = FnSummary {
+            name: f.name.clone(),
+            proven: 0,
+            checked: 0,
+            failed: 0,
+            errors: 0,
+            deferred: 0,
+            skipped: false,
+        };
         let vac = status(&take(&mut cursor));
         if vac == "unsat" {
             let mut d = Diag::new(
@@ -894,12 +1347,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                                 if kv.len() == 2 {
                                     if let S::A(k) = &kv[0] {
                                         if k == smt_name {
-                                            let text = value_text(&kv[1]);
-                                            let val = match ty {
-                                                Ty::Bool => Some(Val::Bool(text == "true")),
-                                                _ => text.parse::<i128>().ok().map(Val::Int),
-                                            };
-                                            if let Some(v) = val {
+                                            if let Some(v) = val_from_s(&ctx, ty, &kv[1]) {
                                                 cex.push((src.clone(), val_text(&v)));
                                                 args.push(v);
                                             }
@@ -914,7 +1362,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             let mut confirmed: Option<bool> = None;
             let mut run_note = String::new();
             if st == "sat" && args.len() == w.params.len() && o.kind != "termination" {
-                let mut it = Interp::new(&fns, &types, 200_000);
+                let mut it = Interp::new(&ctx, 200_000);
                 match it.call(&f.name, args, &f.name) {
                     Err(RunErr::Violation { kind, func, msg }) if kind == o.kind && func == f.name => {
                         confirmed = Some(true);
@@ -956,6 +1404,9 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 );
                 d.clause = o.text.clone();
                 diags.push(d);
+            } else if refuted && st == "sat" {
+                // Most likely the same mistake seen from further downstream.
+                sum.deferred += 1;
             } else {
                 let why = if st == "sat" {
                     "the solver found a possible counterexample, which could not be confirmed by running it"
@@ -977,9 +1428,6 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 d.confirmed = confirmed;
                 if !run_note.is_empty() {
                     d.message.push_str(&format!(" ({})", run_note));
-                }
-                if refuted {
-                    d.message.push_str("; this may be a consequence of the confirmed error above");
                 }
                 d.suggestions = suggestions_for(o.kind, f, m.level);
                 diags.push(d);
@@ -1014,7 +1462,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
         }
         for c in &f.examples {
             examples_run += 1;
-            let mut it = Interp::new(&fns, &types, 200_000);
+            let mut it = Interp::new(&ctx, 200_000);
             let env = HashMap::new();
             let failure = match it.eval(&c.expr, &env, "example") {
                 Ok(Val::Bool(true)) => None,
