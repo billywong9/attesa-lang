@@ -1,0 +1,101 @@
+// Five mistakes with the sized matrix record that the checker should reject.
+module matrix_bug
+  level: proven
+
+type Vector<n: Size> = Array<F64, n>
+
+type Matrix<m: Size, n: Size> = {
+  cols: Int,
+  rows: Array<Vector<n>, m>,
+} where self.cols == n
+
+fn get<m: Size, n: Size>(a: Matrix<m, n>, i: Int, j: Int) -> F64
+  effects:  none
+  requires: 0 <= i and i < m and 0 <= j and j < n
+{
+  a.rows[i][j]
+}
+
+impl Mul for Matrix {
+  fn mul<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n>
+    effects: none
+  {
+    var out: Array<Vector<n>, m> = fill(m, fill(n, 0.0))
+    var i = 0
+    while i < m
+      invariant: 0 <= i and i <= m
+      decreases: m - i
+    {
+      var j = 0
+      while j < n
+        invariant: 0 <= j and j <= n
+        decreases: n - j
+      {
+        var total = 0.0
+        var x = 0
+        while x < k
+          invariant: 0 <= x and x <= k
+          decreases: k - x
+        {
+          total = total + a.rows[i][x] * b.rows[x][j]
+          x = x + 1
+        }
+        out[i][j] = total
+        j = j + 1
+      }
+      i = i + 1
+    }
+    Matrix { cols: n, rows: out }
+  }
+}
+
+// Mistake 1: the stored column count is the row count.
+pub fn zeros(r: Int, c: Int) -> Matrix<r, c>
+  intent:   "Return a matrix of zeros with r rows and c columns."
+  effects:  none
+  requires: r >= 0 and c >= 0
+  examples:
+    zeros(0, 0).cols == 0
+{
+  Matrix { cols: r, rows: fill(r, fill(c, 0.0)) }
+}
+
+// Mistake 2: the inner dimensions of the product do not agree.
+pub fn bad_product<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<n, k>) -> Matrix<m, k>
+  intent:  "Multiply two matrices."
+  effects: none
+  examples:
+    bad_product(Matrix { cols: 1, rows: [[1.0]] }, Matrix { cols: 1, rows: [[1.0]] }).cols == 1
+{
+  a * b
+}
+
+// Mistake 3: the row and column are not known to be inside the matrix.
+pub fn corner<m: Size, n: Size>(a: Matrix<m, n>) -> F64
+  intent:  "Return the first element."
+  effects: none
+  examples:
+    corner(Matrix { cols: 1, rows: [[7.0]] }) == 7.0
+{
+  get(a, 0, 0)
+}
+
+// Mistake 4: a matrix is built whose rows do not match its column count.
+pub fn ragged() -> F64
+  intent:  "Read from a hand-built matrix."
+  effects: none
+  examples:
+    ragged() == 1.0
+{
+  get(Matrix { cols: 5, rows: [[1.0]] }, 0, 0)
+}
+
+// Mistake 5: the product of (m x k) and (k x n) is not (n x m).
+pub fn wrong_shape<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<n, m>
+  intent:  "Multiply two matrices."
+  effects: none
+  examples:
+    wrong_shape(Matrix { cols: 1, rows: [[1.0]] }, Matrix { cols: 1, rows: [[1.0]] }).cols == 1
+{
+  a * b
+}

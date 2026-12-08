@@ -195,6 +195,11 @@ fn comparable(ctx: &Ctx, t: &Ty) -> bool {
     match ctx.base(t) {
         Ty::Float => true,
         Ty::Array(e, _) => comparable(ctx, &e),
+        Ty::Named(n) => match ctx.types.get(&n).map(|td| &td.kind) {
+            // A record is compared field by field.
+            Some(TypeKind::Record(fs)) => fs.iter().all(|(_, t)| comparable(ctx, t)),
+            _ => plain(ctx, &Ty::Named(n)),
+        },
         other => plain(ctx, &other),
     }
 }
@@ -562,7 +567,7 @@ fn infer_m(
                     }
                     if !comparable(ctx, &ta) {
                         return Err(format!(
-                            "values of type {} cannot be compared with == yet, because they contain F64 or arrays inside a record or sum type",
+                            "values of type {} cannot be compared with == yet, because they contain F64 or arrays inside a sum type",
                             ty_name(&ta)
                         ));
                     }
@@ -854,10 +859,25 @@ fn known(ctx: &Ctx, t: &Ty, tenv: &HashMap<String, Ty>) -> Result<Ty, String> {
     Ok(ctx.base(t))
 }
 
-/// The size parameters that can be read off a type as array lengths.
+/// The size parameters that can be read off a value of a type: the length of
+/// an array, or a record field that the record's condition equates to one.
 fn spine_sizes(ctx: &Ctx, ty: &Ty, out: &mut Vec<String>) {
     let mut t = ty.clone();
     for _ in 0..32 {
+        if let Some((td, fs, map)) = ctx.record_app(&t) {
+            if let Some(p) = &td.pred {
+                let p2 = subst_expr(p, &map);
+                for c in conjuncts(&p2) {
+                    if let Some((_, name)) = field_equation(c) {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+            for (_, fty) in fs {
+                spine_sizes(ctx, &subst_ty(fty, &map), out);
+            }
+            return;
+        }
         let next = match &t {
             Ty::Named(n) => match ctx.types.get(n).map(|td| &td.kind) {
                 Some(TypeKind::Alias(b)) => b.clone(),
@@ -890,7 +910,8 @@ pub fn resolve_operators(m: &Module, ctx: &Ctx) -> Result<(), String> {
                 TypeKind::Alias(b) => ctx.base(b),
                 _ => Ty::Named(td.name.clone()),
             };
-            let mut env = HashMap::new();
+            let mut env: HashMap<String, Ty> =
+                td.params.iter().map(|n| (n.clone(), Ty::Int)).collect();
             env.insert("self".to_string(), self_ty);
             infer(p, &env, ctx).map_err(|e| format!("type '{}': {}", td.name, e))?;
         }
@@ -939,7 +960,9 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
             ));
         }
     }
-    let ret = known(ctx, &f.ret, &sizes)?;
+    // A return type may also use the parameters as sizes, as in
+    // fn zeros(rows: Int, cols: Int) -> Matrix<rows, cols>.
+    let ret = known(ctx, &f.ret, &tenv)?;
     for c in &f.requires {
         want(&infer(&c.expr, &tenv, ctx)?, &Ty::Bool, "a requires clause")?;
     }
@@ -1050,6 +1073,22 @@ impl<'a, 'b> Sym<'a, 'b> {
                     inner = inner
                 )
             }
+            Ty::Named(n) if !plain(self.ctx, &Ty::Named(n.clone())) => {
+                // A record holding floats or arrays: equal when every field is.
+                let fields: Vec<(String, Ty)> = match self.ctx.types.get(&n).map(|td| &td.kind) {
+                    Some(TypeKind::Record(fs)) => fs.clone(),
+                    _ => return format!("(= {} {})", a, b),
+                };
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|(f, fty)| {
+                        let fa = format!("(f_{}_{} {})", n, f, a);
+                        let fb = format!("(f_{}_{} {})", n, f, b);
+                        self.eq_term(fty, &fa, &fb)
+                    })
+                    .collect();
+                and_all(&parts)
+            }
             _ => format!("(= {} {})", a, b),
         }
     }
@@ -1074,6 +1113,27 @@ impl<'a, 'b> Sym<'a, 'b> {
         let mut term = term.to_string();
         let mut level = 0;
         for _ in 0..32 {
+            if let Some((td, fs, map)) = ctx.record_app(&t) {
+                // A field that the record's condition equates to a size.
+                if let Some(p) = &td.pred {
+                    let p2 = subst_expr(p, &map);
+                    for c in conjuncts(&p2) {
+                        if let Some((f, name)) = field_equation(c) {
+                            if names.iter().any(|n| n == name) && !cenv.contains_key(name) {
+                                cenv.insert(
+                                    name.to_string(),
+                                    (format!("(f_{}_{} {})", td.name, f, term), Ty::Int),
+                                );
+                            }
+                        }
+                    }
+                }
+                for (f, fty) in fs {
+                    let ft = format!("(f_{}_{} {})", td.name, f, term);
+                    self.bind_sizes(&subst_ty(fty, &map), &ft, names, cenv, top_only);
+                }
+                return;
+            }
             let next = match &t {
                 Ty::Named(n) => match ctx.types.get(n).map(|td| &td.kind) {
                     Some(TypeKind::Alias(b)) => b.clone(),
@@ -1164,13 +1224,13 @@ impl<'a, 'b> Sym<'a, 'b> {
         let none = Env::new();
         for _ in 0..32 {
             match &t {
-                Ty::App(n, args) => match ctx.expand(n, args) {
-                    Some(x) => {
+                Ty::App(n, args) => {
+                    if let Some(x) = ctx.expand(n, args) {
                         t = x;
                         continue;
                     }
-                    None => break,
-                },
+                    // Otherwise a sized record, handled with records below.
+                }
                 Ty::Array(elem, size) => {
                     let s = self.asort(&ctx.base(elem));
                     let len = format!("(len_{} {})", s, term);
@@ -1208,8 +1268,9 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
                 _ => {}
             }
-            let name = match &t {
-                Ty::Named(n) => n.clone(),
+            let (name, args): (String, Vec<Expr>) = match &t {
+                Ty::Named(n) => (n.clone(), vec![]),
+                Ty::App(n, a) => (n.clone(), a.clone()),
                 _ => break,
             };
             let td: &'a TypeDef = match ctx.types.get(&name) {
@@ -1225,14 +1286,22 @@ impl<'a, 'b> Sym<'a, 'b> {
                     t = b.clone();
                 }
                 TypeKind::Record(fs) => {
+                    // The record's own size parameters, as the arguments given.
+                    let mut renv = Env::new();
+                    for (p, a) in td.params.iter().zip(&args) {
+                        let v = self.sym(a, senv, "true", true, depth + 1);
+                        renv.insert(p.clone(), (v, Ty::Int));
+                    }
                     for (f, fty) in fs {
                         let ft = format!("(f_{}_{} {})", name, f, term);
-                        for (txt, s) in self.wf(fty, &ft, &none, depth) {
+                        for (txt, s) in self.wf(fty, &ft, &renv, depth) {
                             out.push((format!("field {}: {}", f, txt), s));
                         }
                     }
                     if let Some(p) = &td.pred {
-                        let s = self.pred_term(p, Ty::Named(name.clone()), term, depth);
+                        let mut env = renv.clone();
+                        env.insert("self".to_string(), (term.to_string(), Ty::Named(name.clone())));
+                        let s = self.sym(p, &env, "true", true, depth + 1);
                         out.push((format!("{} requires {}", name, fmt_expr(p)), s));
                     }
                     break;
@@ -1283,6 +1352,12 @@ impl<'a, 'b> Sym<'a, 'b> {
         pc: &str,
         depth: usize,
     ) {
+        // A sized record cannot be checked where it is built, because its
+        // sizes are not known there. It is checked wherever it meets a
+        // declared type: as an argument, a result or an annotated variable.
+        if !owner.params.is_empty() {
+            return;
+        }
         for (f, fty) in decl {
             if let Some(only) = only {
                 if !only.iter().any(|(n, _)| n == f) {
@@ -2059,8 +2134,32 @@ fn gen_val(
         Ty::Float => Some(Val::Float([0.0, 1.0, -2.5][seed % 3])),
         Ty::Unit => None,
         Ty::App(n, args) => {
-            let t = ctx.expand(n, args)?;
-            gen_val(ctx, it, &t, sizes, seed)
+            if let Some(t) = ctx.expand(n, args) {
+                return gen_val(ctx, it, &t, sizes, seed);
+            }
+            // A sized record: generate its fields under its own sizes, then set
+            // any field its condition equates to a size.
+            let (td, fs, _) = ctx.record_app(ty)?;
+            let mut inner: HashMap<String, Val> = HashMap::new();
+            for (p, a) in td.params.iter().zip(args) {
+                inner.insert(p.clone(), it.eval(a, sizes, "<test>").ok()?);
+            }
+            let mut vals = vec![];
+            for (i, (f, t)) in fs.iter().enumerate() {
+                vals.push((f.clone(), gen_val(ctx, it, t, &inner, seed + i)?));
+            }
+            if let Some(p) = &td.pred {
+                for c in conjuncts(p) {
+                    if let Some((f, name)) = field_equation(c) {
+                        if let (Some(slot), Some(v)) =
+                            (vals.iter_mut().find(|(n, _)| n == f), inner.get(name))
+                        {
+                            slot.1 = v.clone();
+                        }
+                    }
+                }
+            }
+            Some(Val::Record(n.clone(), vals))
         }
         Ty::Array(e, size) => {
             let n = match size {
@@ -2255,7 +2354,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             let none = HashMap::new();
             let mentioned: Vec<(&Ty, &HashMap<String, Ty>)> = match &td.kind {
                 TypeKind::Alias(b) => vec![(b, &sizes)],
-                TypeKind::Record(fs) => fs.iter().map(|(_, t)| (t, &none)).collect(),
+                TypeKind::Record(fs) => fs.iter().map(|(_, t)| (t, &sizes)).collect(),
                 TypeKind::Sum(vs) => {
                     vs.iter().flat_map(|v| v.fields.iter().map(|(_, t)| (t, &none))).collect()
                 }
@@ -2277,7 +2376,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 _ => Ty::Named(td.name.clone()),
             };
             if let Some(p) = &td.pred {
-                let mut env = HashMap::new();
+                let mut env = sizes.clone();
                 env.insert("self".to_string(), self_ty);
                 let res = infer(p, &env, &ctx)
                     .and_then(|t| want(&t, &Ty::Bool, "a type's where condition"));

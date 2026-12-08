@@ -373,10 +373,43 @@ fn fmt_atom(e: &Expr) -> String {
     }
 }
 
-/// Replace names in a size expression. Only arithmetic is rewritten.
+/// The parts of a condition joined by `and`.
+pub fn conjuncts(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::Binary(BinOp::And, a, b) => {
+            let mut v = conjuncts(a);
+            v.extend(conjuncts(b));
+            v
+        }
+        _ => vec![e],
+    }
+}
+
+/// If `e` reads `self.field == name` (either way round), the field and name.
+pub fn field_equation(e: &Expr) -> Option<(&str, &str)> {
+    if let Expr::Binary(BinOp::Eq, l, r) = e {
+        for (fe, ve) in [(l, r), (r, l)] {
+            if let (Expr::Field(obj, f), Expr::Var(name)) = (&**fe, &**ve) {
+                if matches!(&**obj, Expr::Var(s) if s == "self") {
+                    return Some((f.as_str(), name.as_str()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Replace names in a size expression or a type's condition.
 pub fn subst_expr(e: &Expr, map: &HashMap<String, Expr>) -> Expr {
     match e {
         Expr::Var(n) => map.get(n).cloned().unwrap_or_else(|| e.clone()),
+        Expr::Field(a, f) => Expr::Field(Box::new(subst_expr(a, map)), f.clone()),
+        Expr::Index(a, i, l) => {
+            Expr::Index(Box::new(subst_expr(a, map)), Box::new(subst_expr(i, map)), *l)
+        }
+        Expr::Call(n, args, l) => {
+            Expr::Call(n.clone(), args.iter().map(|a| subst_expr(a, map)).collect(), *l)
+        }
         Expr::Unary(op, a) => Expr::Unary(*op, Box::new(subst_expr(a, map))),
         Expr::Binary(op, a, b) => {
             Expr::Binary(*op, Box::new(subst_expr(a, map)), Box::new(subst_expr(b, map)))

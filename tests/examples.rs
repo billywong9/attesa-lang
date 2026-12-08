@@ -388,3 +388,45 @@ fn an_operator_can_only_be_defined_once_per_pair_of_types() {
     assert!(!ok);
     assert!(json.contains("defined twice") || json.contains("already defined"), "{}", json);
 }
+
+#[test]
+fn a_matrix_that_stores_its_dimensions_is_fully_proven() {
+    let (ok, json) = check("matrix");
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"proven\": 77,"), "{}", json);
+    assert!(json.contains("\"failed\": 0,"), "{}", json);
+    assert!(json.contains("\"examples_failed\": 0,"), "{}", json);
+    // Multiplying three matrices of any sizes, zero included, needs no runtime checks.
+    assert!(json.contains("\"name\": \"chain\", \"proven\": 15, \"runtime_checked\": 0, \"failed\": 0"), "{}", json);
+}
+
+#[test]
+fn every_sized_record_mistake_is_refuted() {
+    let (ok, json) = check("matrix_bug");
+    assert!(!ok);
+    for function in ["zeros", "bad_product", "corner", "ragged", "wrong_shape"] {
+        let needle = format!(
+            "\"code\": \"E0401\", \"severity\": \"error\", \"kind\": \"contract_refuted\", \"function\": \"{}\"",
+            function
+        );
+        assert!(json.contains(&needle), "no confirmed failure for {}: {}", function, json);
+    }
+    assert!(json.contains("Matrix requires self.cols == n"), "{}", json);
+    // A matrix built with rows that do not match its column count is caught
+    // where it is first used as a Matrix.
+    assert!(json.contains("element 0: its length is 1 but must be n (which is 5)"), "{}", json);
+}
+
+#[test]
+fn a_result_size_can_come_from_an_ordinary_value() {
+    let (ok, json) = check_text(
+        "valuesize",
+        "fn zeros(n: Int) -> Array<Int, n>\n  effects: none\n  requires: n >= 0\n{\n  fill(n, 0)\n}\n\
+         fn three() -> Array<Int, 3>\n  effects: none\n{\n  zeros(3)\n}\n\
+         fn wrong() -> Array<Int, 4>\n  effects: none\n{\n  zeros(3)\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("\"name\": \"three\", \"proven\": 2, \"runtime_checked\": 0, \"failed\": 0"), "{}", json);
+    assert!(json.contains("\"function\": \"wrong\""), "{}", json);
+    assert!(json.contains("its length is 3 but must be 4"), "{}", json);
+}

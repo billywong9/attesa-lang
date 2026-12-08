@@ -317,9 +317,14 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        if !params.is_empty() && (pred.is_some() || !matches!(kind, TypeKind::Alias(_))) {
+        let allowed = match &kind {
+            TypeKind::Alias(_) => pred.is_none(),
+            TypeKind::Record(_) => true,
+            TypeKind::Sum(_) => false,
+        };
+        if !params.is_empty() && !allowed {
             return self.err(
-                "size parameters are only supported on a plain alias, such as type Vector<n: Size> = Array<F64, n>"
+                "size parameters are supported on a record, or on an alias with no 'where' condition"
                     .into(),
             );
         }

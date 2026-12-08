@@ -69,7 +69,12 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn holds(&mut self, pred: &Expr, v: &Val, cur: &str) -> Result<bool, RunErr> {
-        let mut env = Env::new();
+        self.holds_in(pred, v, cur, &Env::new())
+    }
+
+    /// `holds`, with extra names in scope: a sized record's own sizes.
+    fn holds_in(&mut self, pred: &Expr, v: &Val, cur: &str, extra: &Env) -> Result<bool, RunErr> {
+        let mut env = extra.clone();
         env.insert("self".into(), v.clone());
         Ok(self.eval(pred, &env, cur)? == Val::Bool(true))
     }
@@ -89,13 +94,33 @@ impl<'a, 'b> Interp<'a, 'b> {
         let none = Env::new();
         for _ in 0..32 {
             match &t {
-                Ty::App(n, args) => match ctx.expand(n, args) {
-                    Some(x) => {
+                Ty::App(n, args) => {
+                    if let Some(x) = ctx.expand(n, args) {
                         t = x;
                         continue;
                     }
-                    None => break,
-                },
+                    // A sized record: check it under its own sizes.
+                    if let Some((td, fs, _)) = ctx.record_app(&t) {
+                        let mut renv = Env::new();
+                        for (p, a) in td.params.iter().zip(args) {
+                            let val = self.eval(a, senv, cur)?;
+                            renv.insert(p.clone(), val);
+                        }
+                        if let Val::Record(_, vals) = v {
+                            for ((f, fty), (_, fv)) in fs.iter().zip(vals.iter()) {
+                                if let Some(txt) = self.broken(fty, fv, cur, &renv)? {
+                                    return Ok(Some(format!("field {}: {}", f, txt)));
+                                }
+                            }
+                        }
+                        if let Some(p) = &td.pred {
+                            if !self.holds_in(p, v, cur, &renv)? {
+                                return Ok(Some(format!("{} requires {}", n, fmt_expr(p))));
+                            }
+                        }
+                    }
+                    break;
+                }
                 Ty::Array(elem, size) => {
                     let items = match v {
                         Val::Array(items) => items,
@@ -177,6 +202,28 @@ impl<'a, 'b> Interp<'a, 'b> {
         let mut t = ty.clone();
         let mut cur = v.clone();
         for _ in 0..32 {
+            if let Some((td, fs, map)) = ctx.record_app(&t) {
+                let vals = match &cur {
+                    Val::Record(_, vals) => vals.clone(),
+                    _ => return,
+                };
+                if let Some(p) = &td.pred {
+                    let p2 = subst_expr(p, &map);
+                    for c in conjuncts(&p2) {
+                        if let Some((f, name)) = field_equation(c) {
+                            if names.iter().any(|n| n == name) && !env.contains_key(name) {
+                                if let Some((_, fv)) = vals.iter().find(|(n, _)| n == f) {
+                                    env.insert(name.to_string(), fv.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                for ((_, fty), (_, fv)) in fs.iter().zip(vals.iter()) {
+                    self.bind_sizes(&subst_ty(fty, &map), fv, names, env, top_only);
+                }
+                return;
+            }
             let next = match &t {
                 Ty::Named(n) => match ctx.types.get(n).map(|td| &td.kind) {
                     Some(TypeKind::Alias(b)) => b.clone(),
@@ -315,6 +362,10 @@ impl<'a, 'b> Interp<'a, 'b> {
         only: Option<&[(String, Expr)]>,
         cur: &str,
     ) -> Result<(), RunErr> {
+        // A sized record is checked where it meets a declared type instead.
+        if !owner.params.is_empty() {
+            return Ok(());
+        }
         let vals = match val {
             Val::Record(_, v) | Val::Variant(_, v) => v.clone(),
             _ => vec![],

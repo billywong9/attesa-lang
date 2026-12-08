@@ -113,6 +113,25 @@ impl<'a> Ctx<'a> {
         (c, errs)
     }
 
+    /// If the type is a record, possibly with size arguments: its definition,
+    /// its fields, and its size parameters mapped to the arguments given.
+    pub fn record_app(
+        &self,
+        ty: &Ty,
+    ) -> Option<(&'a TypeDef, &'a Vec<(String, Ty)>, HashMap<String, Expr>)> {
+        let (name, args): (&String, &[Expr]) = match ty {
+            Ty::Named(n) => (n, &[]),
+            Ty::App(n, a) => (n, a.as_slice()),
+            _ => return None,
+        };
+        let td: &'a TypeDef = self.types.get(name)?;
+        if let TypeKind::Record(fs) = &td.kind {
+            let map = td.params.iter().cloned().zip(args.iter().cloned()).collect();
+            return Some((td, fs, map));
+        }
+        None
+    }
+
     /// Record that an operator expression resolves to a function.
     pub fn note_op(&self, e: &Expr, fname: &str) {
         self.op_calls.borrow_mut().insert(e as *const Expr as usize, fname.to_string());
@@ -153,7 +172,11 @@ impl<'a> Ctx<'a> {
                 },
                 Ty::App(n, args) => match self.expand(n, args) {
                     Some(x) => x,
-                    None => return t,
+                    // A sized record: its sizes are proven separately too.
+                    None => match self.types.get(n).map(|td| &td.kind) {
+                        Some(TypeKind::Record(_)) => return Ty::Named(n.clone()),
+                        _ => return t,
+                    },
                 },
                 Ty::Array(e, _) => return Ty::Array(Box::new(self.base(e)), None),
                 _ => return t,

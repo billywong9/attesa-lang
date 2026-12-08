@@ -1,0 +1,118 @@
+// A matrix type that records its own column count.
+// Written as rows alone, a matrix with no rows would have no column count.
+// Here the count is a field, tied to the size parameter by the record's
+// condition, so every shape is known even when a dimension is zero.
+module matrix
+  level: proven
+
+type Vector<n: Size> = Array<F64, n>
+
+type Matrix<m: Size, n: Size> = {
+  cols: Int,
+  rows: Array<Vector<n>, m>,
+} where self.cols == n
+
+// Sizes can be ordinary values: the result's shape is whatever was asked for.
+pub fn zeros(r: Int, c: Int) -> Matrix<r, c>
+  intent:   "Return a matrix of zeros with r rows and c columns."
+  effects:  none
+  requires: r >= 0 and c >= 0
+  examples:
+    zeros(2, 3) == Matrix { cols: 3, rows: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]] }
+    zeros(0, 4) == Matrix { cols: 4, rows: fill(0, fill(4, 0.0)) }
+{
+  Matrix { cols: c, rows: fill(r, fill(c, 0.0)) }
+}
+
+pub fn get<m: Size, n: Size>(a: Matrix<m, n>, i: Int, j: Int) -> F64
+  intent:   "Return the element in row i and column j."
+  effects:  none
+  requires: 0 <= i and i < m and 0 <= j and j < n
+  examples:
+    get(Matrix { cols: 2, rows: [[1.0, 2.0], [3.0, 4.0]] }, 1, 0) == 3.0
+{
+  a.rows[i][j]
+}
+
+pub fn transpose<m: Size, n: Size>(a: Matrix<m, n>) -> Matrix<n, m>
+  intent:  "Swap the rows and columns of a matrix."
+  effects: none
+  examples:
+    transpose(Matrix { cols: 3, rows: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]] })
+      == Matrix { cols: 2, rows: [[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]] }
+{
+  var out: Array<Vector<m>, n> = fill(n, fill(m, 0.0))
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    decreases: m - i
+  {
+    var j = 0
+    while j < n
+      invariant: 0 <= j and j <= n
+      decreases: n - j
+    {
+      out[j][i] = a.rows[i][j]
+      j = j + 1
+    }
+    i = i + 1
+  }
+  Matrix { cols: m, rows: out }
+}
+
+impl Mul for Matrix {
+  fn mul<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n>
+    effects: none
+  {
+    var out: Array<Vector<n>, m> = fill(m, fill(n, 0.0))
+    var i = 0
+    while i < m
+      invariant: 0 <= i and i <= m
+      decreases: m - i
+    {
+      var j = 0
+      while j < n
+        invariant: 0 <= j and j <= n
+        decreases: n - j
+      {
+        var total = 0.0
+        var x = 0
+        while x < k
+          invariant: 0 <= x and x <= k
+          decreases: k - x
+        {
+          total = total + a.rows[i][x] * b.rows[x][j]
+          x = x + 1
+        }
+        out[i][j] = total
+        j = j + 1
+      }
+      i = i + 1
+    }
+    Matrix { cols: n, rows: out }
+  }
+}
+
+// Three matrices of any sizes, as long as neighbouring dimensions agree.
+// This is proven for every size, including zero.
+pub fn chain<m: Size, k: Size, j: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, j>, c: Matrix<j, n>) -> Matrix<m, n>
+  intent:  "Multiply three matrices."
+  effects: none
+  examples:
+    chain(
+      Matrix { cols: 2, rows: [[1.0, 2.0]] },
+      Matrix { cols: 2, rows: [[1.0, 0.0], [0.0, 1.0]] },
+      Matrix { cols: 1, rows: [[3.0], [4.0]] }
+    ) == Matrix { cols: 1, rows: [[11.0]] }
+{
+  a * b * c
+}
+
+pub fn gram<m: Size, n: Size>(a: Matrix<m, n>) -> Matrix<n, n>
+  intent:  "Return the transpose of a matrix times the matrix."
+  effects: none
+  examples:
+    gram(Matrix { cols: 1, rows: [[1.0], [2.0]] }) == Matrix { cols: 1, rows: [[5.0]] }
+{
+  transpose(a) * a
+}
