@@ -3,7 +3,7 @@
 //! the module's strictness level.
 
 use crate::ast::*;
-use crate::ctx::Ctx;
+use crate::ctx::{op_key, Ctx};
 use crate::interp::{val_text, Interp, RunErr, Val};
 use crate::smt::{parse_all, run_z3, value_text, S};
 use std::collections::{HashMap, HashSet};
@@ -156,6 +156,7 @@ const FLOAT_PRELUDE: &str = "(declare-sort F64 0)
 (declare-fun f_mul (F64 F64) F64)
 (declare-fun f_div (F64 F64) F64)
 (declare-fun f_neg (F64) F64)
+(declare-fun f_of_int (Int) F64)
 (declare-fun f_lt (F64 F64) Bool)
 (declare-fun f_le (F64 F64) Bool)
 (declare-fun f_eq (F64 F64) Bool)
@@ -303,8 +304,19 @@ fn want(found: &Ty, expected: &Ty, what: &str) -> Result<(), String> {
     }
 }
 
-fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> {
+pub fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> {
     infer_m(e, tenv, &HashSet::new(), ctx)
+}
+
+/// The trait and sign of an operator that an impl may define.
+fn op_trait(op: BinOp) -> Option<(&'static str, &'static str)> {
+    match op {
+        BinOp::Add => Some(("Add", "+")),
+        BinOp::Sub => Some(("Sub", "-")),
+        BinOp::Mul => Some(("Mul", "*")),
+        BinOp::Div => Some(("Div", "/")),
+        _ => None,
+    }
 }
 
 fn unused_name(tenv: &HashMap<String, Ty>, n: &str) -> Result<(), String> {
@@ -474,6 +486,18 @@ fn infer_m(
         },
         Expr::Unary(UnOp::Neg, a) => {
             let t = infer(a, tenv, ctx)?;
+            if t != Ty::Int && t != Ty::Float {
+                return match ctx.ops.get(&op_key("Neg", &t, None)) {
+                    Some(fname) => {
+                        ctx.note_op(e, fname);
+                        Ok(ctx.base(&ctx.fns[fname].ret))
+                    }
+                    None => Err(format!(
+                        "unary '-' is not defined for {}: define it with impl Neg for ...",
+                        ty_name(&t)
+                    )),
+                };
+            }
             if t == Ty::Float {
                 Ty::Float
             } else {
@@ -488,6 +512,22 @@ fn infer_m(
         Expr::Binary(op, a, b) => {
             let ta = infer(a, tenv, ctx)?;
             let tb = infer(b, tenv, ctx)?;
+            let number = |t: &Ty| *t == Ty::Int || *t == Ty::Float;
+            if let (Some((tr, sign)), false) = (op_trait(*op), number(&ta) && number(&tb)) {
+                return match ctx.ops.get(&op_key(tr, &ta, Some(&tb))) {
+                    Some(fname) => {
+                        ctx.note_op(e, fname);
+                        Ok(ctx.base(&ctx.fns[fname].ret))
+                    }
+                    None => Err(format!(
+                        "'{}' is not defined for {} and {}: define it with impl {} for ...",
+                        sign,
+                        ty_name(&ta),
+                        ty_name(&tb),
+                        tr
+                    )),
+                };
+            }
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
                     if ta == Ty::Float && tb == Ty::Float =>
@@ -534,6 +574,13 @@ fn infer_m(
                     Ty::Bool
                 }
             }
+        }
+        Expr::Call(name, args, _) if name == "float" => {
+            if args.len() != 1 {
+                return Err("'float' takes one argument".into());
+            }
+            want(&infer(&args[0], tenv, ctx)?, &Ty::Int, "the argument of 'float'")?;
+            Ty::Float
         }
         Expr::Call(name, args, _) if name == "len" => {
             if args.len() != 1 {
@@ -834,6 +881,26 @@ fn spine_sizes(ctx: &Ctx, ty: &Ty, out: &mut Vec<String>) {
     }
 }
 
+/// Type-check every expression in a module against a context. Besides
+/// finding type errors, this records which operators resolve to functions.
+pub fn resolve_operators(m: &Module, ctx: &Ctx) -> Result<(), String> {
+    for td in &m.types {
+        if let Some(p) = &td.pred {
+            let self_ty = match &td.kind {
+                TypeKind::Alias(b) => ctx.base(b),
+                _ => Ty::Named(td.name.clone()),
+            };
+            let mut env = HashMap::new();
+            env.insert("self".to_string(), self_ty);
+            infer(p, &env, ctx).map_err(|e| format!("type '{}': {}", td.name, e))?;
+        }
+    }
+    for f in &m.fns {
+        typecheck_fn(f, ctx).map_err(|e| format!("{}: {}", f.name, e))?;
+    }
+    Ok(())
+}
+
 fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
     if f.is_spec && !f.effects.is_empty() {
         return Err("a spec function must have no effects".into());
@@ -843,7 +910,7 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
             return Err("a spec function cannot contain a loop".into());
         }
     }
-    if f.name == "len" || f.name == "fill" {
+    if f.name == "len" || f.name == "fill" || f.name == "float" {
         return Err(format!("'{}' is a built-in function and cannot be redefined", f.name));
     }
     let mut tenv = HashMap::new();
@@ -989,10 +1056,23 @@ impl<'a, 'b> Sym<'a, 'b> {
 
     /// Work out a callee's size parameters from the argument it was given:
     /// each is the length of the array at the matching depth.
-    fn bind_sizes(&mut self, ty: &Ty, term: &str, names: &[String], cenv: &mut Env) {
+    ///
+    /// With `top_only`, only the outermost length is read. Callers bind those
+    /// first for every argument, because an outer length always exists, while
+    /// an inner one is read from the first element and means nothing when the
+    /// outer array is empty.
+    fn bind_sizes(
+        &mut self,
+        ty: &Ty,
+        term: &str,
+        names: &[String],
+        cenv: &mut Env,
+        top_only: bool,
+    ) {
         let ctx = self.ctx;
         let mut t = ty.clone();
         let mut term = term.to_string();
+        let mut level = 0;
         for _ in 0..32 {
             let next = match &t {
                 Ty::Named(n) => match ctx.types.get(n).map(|td| &td.kind) {
@@ -1011,6 +1091,10 @@ impl<'a, 'b> Sym<'a, 'b> {
                                 cenv.insert(n.clone(), (format!("(len_{} {})", s, term), Ty::Int));
                             }
                         }
+                    }
+                    level += 1;
+                    if top_only && level >= 1 {
+                        return;
                     }
                     term = format!("(select (data_{} {}) 0)", s, term);
                     (**e).clone()
@@ -1502,6 +1586,11 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
             },
             Expr::Unary(UnOp::Neg, a) => {
+                let _ = infer(e, &tenv_of(env), ctx);
+                if let Some(fname) = ctx.op_fn(e) {
+                    let line = self.cur.line;
+                    return self.sym_call(&fname, &[&**a], line, env, pc, spec, depth);
+                }
                 let t = self.sym(a, env, pc, spec, depth);
                 if infer(a, &tenv_of(env), ctx) == Ok(Ty::Float) {
                     format!("(f_neg {})", t)
@@ -1511,6 +1600,14 @@ impl<'a, 'b> Sym<'a, 'b> {
             }
             Expr::Unary(UnOp::Not, a) => format!("(not {})", self.sym(a, env, pc, spec, depth)),
             Expr::Binary(op, a, b) => {
+                // An operator defined by an impl is a call to its function.
+                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
+                    let _ = infer(e, &tenv_of(env), ctx);
+                    if let Some(fname) = ctx.op_fn(e) {
+                        let line = self.cur.line;
+                        return self.sym_call(&fname, &[&**a, &**b], line, env, pc, spec, depth);
+                    }
+                }
                 let ta = self.sym(a, env, pc, spec, depth);
                 let aty = match op {
                     BinOp::And | BinOp::Or | BinOp::Implies => Ty::Bool,
@@ -1681,6 +1778,9 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
                 out
             }
+            Expr::Call(name, args, _) if name == "float" && args.len() == 1 => {
+                format!("(f_of_int {})", self.sym(&args[0], env, pc, spec, depth))
+            }
             Expr::Call(name, args, _) if name == "len" && args.len() == 1 => {
                 let t = self.sym(&args[0], env, pc, spec, depth);
                 match infer(&args[0], &tenv_of(env), ctx) {
@@ -1706,148 +1806,169 @@ impl<'a, 'b> Sym<'a, 'b> {
                 format!("(mk_{} {} ((as const (Array Int {})) {}))", s, n, es, v)
             }
             Expr::Call(name, args, line) => {
-                let argt: Vec<String> =
-                    args.iter().map(|a| self.sym(a, env, pc, spec, depth)).collect();
-                let callee: &'a FnDef = match ctx.fns.get(name) {
-                    Some(f) => f,
-                    None => return "0".into(),
-                };
-                let ret = ctx.base(&callee.ret);
-                let r = self.fresh(&ret);
-                if depth > MAX_CONTRACT_DEPTH {
-                    // Deep inside nested contracts: treat the call as opaque.
-                    return r;
-                }
-                let mut cenv = Env::new();
-                for ((p, pty), t) in callee.params.iter().zip(&argt) {
-                    cenv.insert(p.clone(), (t.clone(), ctx.base(pty)));
-                }
-                for ((_, pty), t) in callee.params.iter().zip(&argt) {
-                    self.bind_sizes(pty, t, &callee.size_params, &mut cenv);
-                }
-                // What the callee demands of its caller.
-                let mut pre: Vec<(String, String)> = vec![];
-                for ((p, ty), t) in callee.params.iter().zip(&argt) {
-                    for (txt, term) in self.wf(ty, t, &cenv, depth) {
-                        pre.push((format!("argument {}: {}", p, txt), term));
-                    }
-                }
-                for c in &callee.requires {
-                    let t = self.sym(&c.expr, &cenv, "true", true, depth + 1);
-                    pre.push((c.text.clone(), t));
-                }
-                if !spec && callee.is_spec && !self.cur.is_spec {
-                    let cur = self.cur;
+                let refs: Vec<&Expr> = args.iter().collect();
+                self.sym_call(name, &refs, *line, env, pc, spec, depth)
+            }
+        }
+    }
+
+    /// A call to a user function: obligations for what it requires, and a
+    /// fresh result about which only its contract is known. Operators that
+    /// resolve to a function come through here too.
+    #[allow(clippy::too_many_arguments)]
+    fn sym_call(
+        &mut self,
+        name: &str,
+        args: &[&Expr],
+        line: usize,
+        env: &Env,
+        pc: &str,
+        spec: bool,
+        depth: usize,
+    ) -> String {
+        let ctx = self.ctx;
+        let argt: Vec<String> =
+            args.iter().map(|a| self.sym(a, env, pc, spec, depth)).collect();
+        let callee: &'a FnDef = match ctx.fns.get(name) {
+            Some(f) => f,
+            None => return "0".into(),
+        };
+        let ret = ctx.base(&callee.ret);
+        let r = self.fresh(&ret);
+        if depth > MAX_CONTRACT_DEPTH {
+            // Deep inside nested contracts: treat the call as opaque.
+            return r;
+        }
+        let mut cenv = Env::new();
+        for ((p, pty), t) in callee.params.iter().zip(&argt) {
+            cenv.insert(p.clone(), (t.clone(), ctx.base(pty)));
+        }
+        for top_only in [true, false] {
+            for ((_, pty), t) in callee.params.iter().zip(&argt) {
+                self.bind_sizes(pty, t, &callee.size_params, &mut cenv, top_only);
+            }
+        }
+        // What the callee demands of its caller.
+        let mut pre: Vec<(String, String)> = vec![];
+        for ((p, ty), t) in callee.params.iter().zip(&argt) {
+            for (txt, term) in self.wf(ty, t, &cenv, depth) {
+                pre.push((format!("argument {}: {}", p, txt), term));
+            }
+        }
+        for c in &callee.requires {
+            let t = self.sym(&c.expr, &cenv, "true", true, depth + 1);
+            pre.push((c.text.clone(), t));
+        }
+        if !spec && callee.is_spec && !self.cur.is_spec {
+            let cur = self.cur;
+            let mut d = Diag::new(
+                "E0303",
+                "error",
+                "spec_call_outside_contract",
+                &cur.name,
+                line,
+                format!(
+                    "'{}' is a spec function, so it can only be called inside contracts or other spec functions",
+                    name
+                ),
+            );
+            d.suggestions.push(format!("remove 'spec' from '{}' to make it an ordinary function", name));
+            self.errors.push(d);
+        }
+        if !spec {
+            let cur = self.cur;
+            for ef in &callee.effects {
+                if !cur.effects.contains(ef) {
                     let mut d = Diag::new(
-                        "E0303",
+                        "E0301",
                         "error",
-                        "spec_call_outside_contract",
+                        "effect_not_declared",
                         &cur.name,
-                        *line,
+                        line,
                         format!(
-                            "'{}' is a spec function, so it can only be called inside contracts or other spec functions",
-                            name
+                            "'{}' calls '{}', which has the effect {}, but '{}' does not declare it",
+                            cur.name, name, ef, cur.name
                         ),
                     );
-                    d.suggestions.push(format!("remove 'spec' from '{}' to make it an ordinary function", name));
+                    d.suggestions
+                        .push(format!("add {} to the effects of '{}'", ef, cur.name));
+                    d.suggestions.push(format!("or remove the call to '{}'", name));
                     self.errors.push(d);
                 }
-                if !spec {
-                    let cur = self.cur;
-                    for ef in &callee.effects {
-                        if !cur.effects.contains(ef) {
+            }
+            for (txt, term) in &pre {
+                self.oblige(
+                    "call_requires",
+                    format!("call to {}: {}", name, txt),
+                    line,
+                    pc,
+                    term.clone(),
+                );
+            }
+            if name == cur.name {
+                match &cur.decreases {
+                    Some(m) => {
+                        let penv = self.penv.clone();
+                        let at_entry = self.sym(m, &penv, "true", true, depth + 1);
+                        let at_call = self.sym(m, &cenv, "true", true, depth + 1);
+                        self.oblige(
+                            "termination",
+                            format!(
+                                "decreases {} gets smaller at the recursive call and stays non-negative",
+                                fmt_expr(m)
+                            ),
+                            line,
+                            pc,
+                            format!("(and (>= {} 0) (< {} {}))", at_entry, at_call, at_entry),
+                        );
+                    }
+                    None => {
+                        if !cur.effects.iter().any(|e| e == "diverge")
+                            && !self.termination_reported
+                        {
+                            self.termination_reported = true;
                             let mut d = Diag::new(
-                                "E0301",
+                                "E0404",
                                 "error",
-                                "effect_not_declared",
+                                "termination",
                                 &cur.name,
-                                *line,
+                                line,
                                 format!(
-                                    "'{}' calls '{}', which has the effect {}, but '{}' does not declare it",
-                                    cur.name, name, ef, cur.name
+                                    "'{}' calls itself but has no decreases clause",
+                                    cur.name
                                 ),
                             );
+                            d.suggestions.push(
+                                "add a decreases clause naming a quantity that shrinks on each call"
+                                    .into(),
+                            );
                             d.suggestions
-                                .push(format!("add {} to the effects of '{}'", ef, cur.name));
-                            d.suggestions.push(format!("or remove the call to '{}'", name));
+                                .push("or declare the diverge effect".into());
                             self.errors.push(d);
                         }
                     }
-                    for (txt, term) in &pre {
-                        self.oblige(
-                            "call_requires",
-                            format!("call to {}: {}", name, txt),
-                            *line,
-                            pc,
-                            term.clone(),
-                        );
-                    }
-                    if name == &cur.name {
-                        match &cur.decreases {
-                            Some(m) => {
-                                let penv = self.penv.clone();
-                                let at_entry = self.sym(m, &penv, "true", true, depth + 1);
-                                let at_call = self.sym(m, &cenv, "true", true, depth + 1);
-                                self.oblige(
-                                    "termination",
-                                    format!(
-                                        "decreases {} gets smaller at the recursive call and stays non-negative",
-                                        fmt_expr(m)
-                                    ),
-                                    *line,
-                                    pc,
-                                    format!("(and (>= {} 0) (< {} {}))", at_entry, at_call, at_entry),
-                                );
-                            }
-                            None => {
-                                if !cur.effects.iter().any(|e| e == "diverge")
-                                    && !self.termination_reported
-                                {
-                                    self.termination_reported = true;
-                                    let mut d = Diag::new(
-                                        "E0404",
-                                        "error",
-                                        "termination",
-                                        &cur.name,
-                                        *line,
-                                        format!(
-                                            "'{}' calls itself but has no decreases clause",
-                                            cur.name
-                                        ),
-                                    );
-                                    d.suggestions.push(
-                                        "add a decreases clause naming a quantity that shrinks on each call"
-                                            .into(),
-                                    );
-                                    d.suggestions
-                                        .push("or declare the diverge effect".into());
-                                    self.errors.push(d);
-                                }
-                            }
-                        }
-                    }
                 }
-                // What the caller may assume about the result.
-                cenv.insert("result".into(), (r.clone(), ret));
-                let mut post: Vec<String> =
-                    self.wf(&callee.ret, &r, &cenv, depth).into_iter().map(|(_, t)| t).collect();
-                for c in &callee.ensures {
-                    post.push(self.sym(&c.expr, &cenv, "true", true, depth + 1));
-                }
-                // A spec function is transparent: callers may use its definition.
-                if let (true, Some(body)) = (callee.is_spec, &callee.body) {
-                    let bt = self.sym(body, &cenv, "true", true, depth + 1);
-                    post.push(format!("(= {} {})", r, bt));
-                }
-                let post = and_all(&post);
-                if post != "true" {
-                    let mut guard = vec![pc.to_string()];
-                    guard.extend(pre.into_iter().map(|(_, t)| t));
-                    self.facts.push(format!("(=> {} {})", and_all(&guard), post));
-                }
-                r
             }
         }
+        // What the caller may assume about the result.
+        cenv.insert("result".into(), (r.clone(), ret));
+        let mut post: Vec<String> =
+            self.wf(&callee.ret, &r, &cenv, depth).into_iter().map(|(_, t)| t).collect();
+        for c in &callee.ensures {
+            post.push(self.sym(&c.expr, &cenv, "true", true, depth + 1));
+        }
+        // A spec function is transparent: callers may use its definition.
+        if let (true, Some(body)) = (callee.is_spec, &callee.body) {
+            let bt = self.sym(body, &cenv, "true", true, depth + 1);
+            post.push(format!("(= {} {})", r, bt));
+        }
+        let post = and_all(&post);
+        if post != "true" {
+            let mut guard = vec![pc.to_string()];
+            guard.extend(pre.into_iter().map(|(_, t)| t));
+            self.facts.push(format!("(=> {} {})", and_all(&guard), post));
+        }
+        r
     }
 }
 

@@ -6,7 +6,7 @@ use crate::lexer::{Tok, Token};
 pub type PResult<T> = Result<T, (usize, String)>;
 
 const CLAUSES: [&str; 6] = ["intent", "effects", "requires", "ensures", "decreases", "examples"];
-const ITEM_WORDS: [&str; 5] = ["fn", "type", "pub", "extern", "spec"];
+const ITEM_WORDS: [&str; 6] = ["fn", "type", "pub", "extern", "spec", "impl"];
 
 pub struct Parser<'a> {
     src: &'a str,
@@ -158,6 +158,8 @@ impl<'a> Parser<'a> {
             }
             if self.is_kw("type") {
                 m.types.push(self.type_def()?);
+            } else if self.is_kw("impl") {
+                m.fns.push(self.impl_def()?);
             } else if self.is_kw("pub")
                 || self.is_kw("extern")
                 || self.is_kw("spec")
@@ -437,6 +439,49 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
+    /// `impl Add for Vector { fn add(...) ... }`: defines an operator.
+    fn impl_def(&mut self) -> PResult<FnDef> {
+        self.next(); // 'impl'
+        let tr = self.ident()?;
+        let method = match tr.as_str() {
+            "Add" => "add",
+            "Sub" => "sub",
+            "Mul" => "mul",
+            "Div" => "div",
+            "Neg" => "neg",
+            _ => {
+                return self.err(format!(
+                    "unknown trait '{}': the operator traits are Add, Sub, Mul, Div and Neg",
+                    tr
+                ))
+            }
+        };
+        if !self.eat_kw("for") {
+            return self.err(format!("expected 'for' after impl {}", tr));
+        }
+        let for_ty = self.ty()?;
+        self.expect_sym("{")?;
+        let mut f = self.fn_def()?;
+        self.expect_sym("}")?;
+        if f.name != method {
+            return Err((
+                f.line,
+                format!("impl {} must define a function named '{}', found '{}'", tr, method, f.name),
+            ));
+        }
+        let heads: Vec<String> = f
+            .params
+            .iter()
+            .map(|(_, t)| match t {
+                Ty::Named(n) | Ty::App(n, _) => n.clone(),
+                other => ty_name(other),
+            })
+            .collect();
+        f.name = format!("{}<{}>", method, heads.join(","));
+        f.op = Some((tr, for_ty));
+        Ok(f)
+    }
+
     fn fn_def(&mut self) -> PResult<FnDef> {
         let line = self.line();
         let is_pub = self.eat_kw("pub");
@@ -480,6 +525,7 @@ impl<'a> Parser<'a> {
             is_extern,
             is_pub,
             is_spec,
+            op: None,
             line,
         };
 

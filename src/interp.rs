@@ -170,7 +170,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         Ok(None)
     }
 
-    fn bind_sizes(&self, ty: &Ty, v: &Val, names: &[String], env: &mut Env) {
+    /// Read size parameters off an argument's lengths. Outer lengths are bound
+    /// first across all arguments (`top_only`), as in the checker.
+    fn bind_sizes(&self, ty: &Ty, v: &Val, names: &[String], env: &mut Env, top_only: bool) {
         let ctx = self.ctx;
         let mut t = ty.clone();
         let mut cur = v.clone();
@@ -195,6 +197,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                                 env.insert(n.clone(), Val::Int(items.len() as i128));
                             }
                         }
+                    }
+                    if top_only {
+                        return;
                     }
                     match items.into_iter().next() {
                         Some(first) => cur = first,
@@ -229,8 +234,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             env.insert(p.clone(), v.clone());
         }
         // Size parameters take their values from the lengths of the arguments.
-        for ((_, ty), v) in f.params.iter().zip(args.iter()) {
-            self.bind_sizes(ty, v, &f.size_params, &mut env);
+        for top_only in [true, false] {
+            for ((_, ty), v) in f.params.iter().zip(args.iter()) {
+                self.bind_sizes(ty, v, &f.size_params, &mut env, top_only);
+            }
         }
         for n in &f.size_params {
             env.entry(n.clone()).or_insert(Val::Int(0));
@@ -503,6 +510,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                 }
                 items[i as usize].clone()
             }
+            Expr::Call(name, args, _) if name == "float" && args.len() == 1 => {
+                Val::Float(self.int(&args[0], env, cur)? as f64)
+            }
             Expr::Call(name, args, _) if name == "len" && args.len() == 1 => {
                 match self.eval(&args[0], env, cur)? {
                     Val::Array(items) => Val::Int(items.len() as i128),
@@ -534,6 +544,18 @@ impl<'a, 'b> Interp<'a, 'b> {
                     }
                 }
             },
+            Expr::Unary(UnOp::Neg, a) if ctx.op_fn(e).is_some() => {
+                let fname = ctx.op_fn(e).unwrap_or_default();
+                let v = self.eval(a, env, cur)?;
+                self.call(&fname, vec![v], cur)?
+            }
+            Expr::Binary(_, a, b) if ctx.op_fn(e).is_some() => {
+                // An operator defined by an impl is a call to its function.
+                let fname = ctx.op_fn(e).unwrap_or_default();
+                let x = self.eval(a, env, cur)?;
+                let y = self.eval(b, env, cur)?;
+                self.call(&fname, vec![x, y], cur)?
+            }
             Expr::Unary(UnOp::Neg, a) => match self.eval(a, env, cur)? {
                 Val::Float(x) => Val::Float(-x),
                 Val::Int(n) => Val::Int(n.checked_neg().ok_or_else(overflow)?),

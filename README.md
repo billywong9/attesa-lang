@@ -4,7 +4,7 @@ Attesa is a programming language for software that is written mostly by AI and
 reviewed by people. Every function states its contract, its effects and its
 resource use, and the compiler proves the body against them.
 
-This repository holds the **prototype checker**, version 0.4. It covers a small
+This repository holds the **prototype checker**, version 0.5. It covers a small
 subset of the language and exists to test two claims the design depends on:
 
 1. A useful share of contracts can be proven automatically.
@@ -40,13 +40,14 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
     suggestion: or add a requires clause that excludes the failing inputs
 ```
 
-## Language subset in 0.4
+## Language subset in 0.5
 
 | Area | Supported |
 | --- | --- |
 | Types | `Int` (unbounded), `Bool`, `F64`, refinement types (`type Money = Int where self >= 0`) |
 | Arrays | `Array<T>` and `Array<T, n>`, literals, indexing, element assignment, `len` and `fill` |
 | Sizes in types | Size parameters on functions and aliases: `fn dot<n: Size>(a: Vector<n>, b: Vector<n>)` |
+| Operators | `impl Add for Vector { fn add(...) }` for `+ - * /` and unary `-`; `float(n)` converts an `Int` |
 | Records | `type Account = { id: Int, balance: Money }`, field access, `with` updates, an optional `where` condition on the whole record |
 | Sum types | `type E = \| A \| B { x: Int }`, with exhaustive `match` |
 | Functions | Parameters, a return type, a body of statements ending in a value |
@@ -85,6 +86,37 @@ pub fn multiply<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, n>) -> 
 
 `examples/vectors.atsa` has dot product, vector addition, transpose and matrix
 multiplication, all fully proven.
+
+### Operators
+
+```
+impl Mul for Matrix {
+  fn mul<m: Size, n: Size>(a: Matrix<m, n>, x: Vector<n>) -> Vector<m>
+    effects: none
+  { ... }
+}
+
+pub fn predict<m: Size, n: Size>(weights: Matrix<m, n>, bias: Vector<m>, x: Vector<n>) -> Vector<m>
+  effects: none
+{
+  weights * x + bias
+}
+```
+
+An `impl` block defines one operator for one pair of operand types, using the
+traits `Add`, `Sub`, `Mul`, `Div` and `Neg`. Which function an operator means
+is settled during type checking. From there it is an ordinary call, so its
+shapes, preconditions and effects are checked like any other. Operators on
+`Int` and `F64` are built in and cannot be redefined. General traits, with
+laws and generic bounds, are not implemented.
+
+`examples/linear.atsa` defines vector and matrix operators and a small linear
+model on top of them.
+
+One limitation of writing a matrix as an array of rows: a matrix with no rows
+has no column count, so a few proofs about generic code fail when a dimension
+may be zero. A matrix type that stores its own dimensions would remove this,
+and needs size parameters on records.
 
 ### Floating-point numbers
 
@@ -138,7 +170,7 @@ specification. It uses a module-specific `TransferResult` type in place of
 ### Strictness levels
 
 - `strict` and `proven`: an unproven obligation fails the build. The two levels
-  behave the same in 0.4, because there is no proof language yet.
+  behave the same in 0.5, because there is no proof language yet.
 - `checked`: an unproven obligation is kept as a runtime check, and the function
   must declare the `abort` effect. A contract with a confirmed counterexample is
   rejected at every level.
@@ -152,18 +184,18 @@ unambiguous:
   the name before them.
 - A function body's `{` starts a new line.
 
-## Not in 0.4
+## Not in 0.5
 
 Type parameters (so no `Option<T>` or `Result<T, E>`); size parameters on
-records and sum types; operators and indexing defined through traits; slices;
-conversion between `Int` and `F64`; recursive types; text; `for` loops;
+records and sum types; general traits; indexing defined by an impl; slices;
+conversion from `F64` to `Int`; recursive types; text; `for` loops;
 assignment to a single field; ownership, regions and the `allocates`
 clause; traits; concurrency; effect handlers; supplied proofs; the code store;
 compilation to native code. `eval` is the only way to run a program.
 
 ## Measurements so far
 
-From `scripts/bench.sh` on the twelve example modules (15 runs each, one machine):
+From `scripts/bench.sh` on the thirteen example modules (15 runs each, one machine):
 
 | Module | Obligations | Proven | Runtime-checked | Failed | Median check time |
 | --- | --- | --- | --- | --- | --- |
@@ -172,12 +204,13 @@ From `scripts/bench.sh` on the twelve example modules (15 runs each, one machine
 | `transfer` | 18 | 18 | 0 | 0 | 17 ms |
 | `shapes` | 10 | 10 | 0 | 0 | 16 ms |
 | `loops` | 45 | 45 | 0 | 0 | 24 ms |
-| `vectors` | 83 | 83 | 0 | 0 | 41 ms |
+| `vectors` | 83 | 83 | 0 | 0 | 34 ms |
+| `linear` | 64 | 64 | 0 | 0 | 22 ms |
 | `effects` | 1 | 1 | 0 | 0 | 11 ms |
 | `bank_bug` (two planted bugs) | 6 | 4 | 0 | 2 | 12 ms |
 | `shapes_bug` (three planted bugs) | 6 | 3 | 0 | 3 | 16 ms |
 | `loops_bug` (four planted bugs) | 23 | 19 | 0 | 4 | 450 ms |
-| `vectors_bug` (six planted bugs) | 70 | 64 | 0 | 6 | 52 ms |
+| `vectors_bug` (six planted bugs) | 70 | 64 | 0 | 6 | 45 ms |
 | `checked` | 9 | 8 | 1 | 0 | 2,017 ms |
 
 What these numbers do and do not show:
@@ -224,14 +257,13 @@ The checker has no Rust dependencies outside the standard library.
 
 ## Next steps
 
-Attesa is meant to be usable for ML work. Sizes in types are now in place, so
-the remaining order is:
+Attesa is meant to be usable for ML work. Sizes in types and operators are in
+place, so the remaining order is:
 
-1. Operators and indexing defined through traits, and conversion between `Int`
-   and `F64`.
-2. Type parameters, so `Option`, `Result` and generic containers can be written.
-3. Calling existing numerical libraries through trusted interop, with shapes
+1. Type parameters and size parameters on records, so `Option`, `Result` and a
+   matrix type that stores its dimensions can be written.
+2. Calling existing numerical libraries through trusted interop, with shapes
    proven at the boundary.
-4. A task set for AI models: given the specification and this checker, how often
+3. A task set for AI models: given the specification and this checker, how often
    do they produce verified programs?
-5. Incremental checking with cached results per definition.
+4. Incremental checking with cached results per definition.

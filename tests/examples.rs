@@ -263,7 +263,7 @@ fn every_shape_and_index_mistake_is_refuted() {
         assert!(json.contains(&needle), "no confirmed failure for {}: {}", function, json);
     }
     assert!(json.contains("its length is 4 but must be n (which is 3)"), "{}", json);
-    assert!(json.contains("its length is 2 but must be k (which is 3)"), "{}", json);
+    assert!(json.contains("its length is 3 but must be k (which is 2)"), "{}", json);
     assert!(json.contains("index -1 is outside an array of length 0"), "{}", json);
     // The correct helpers in the same file are still proven.
     assert!(json.contains("\"name\": \"multiply\", \"proven\": 23, \"runtime_checked\": 0, \"failed\": 0"), "{}", json);
@@ -326,4 +326,65 @@ fn float_arithmetic_runs_in_the_interpreter() {
         eval("vectors", "transpose([[1.0, 2.0], [3.0, 4.0]])"),
         (true, "[[1.0, 3.0], [2.0, 4.0]]".to_string())
     );
+}
+
+const VECTOR_ADD: &str = "type Vector<n: Size> = Array<F64, n>\n\
+impl Add for Vector {\n  fn add<n: Size>(a: Vector<n>, b: Vector<n>) -> Vector<n>\n    effects: none\n  {\n    var out: Vector<n> = fill(n, 0.0)\n    var i = 0\n    while i < n\n      invariant: 0 <= i and i <= n\n      decreases: n - i\n    {\n      out[i] = a[i] + b[i]\n      i = i + 1\n    }\n    out\n  }\n}\n";
+
+#[test]
+fn a_linear_model_written_with_operators_is_fully_proven() {
+    let (ok, json) = check("linear");
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"proven\": 64,"), "{}", json);
+    assert!(json.contains("\"failed\": 0,"), "{}", json);
+    assert!(json.contains("\"examples_failed\": 0,"), "{}", json);
+}
+
+#[test]
+fn operators_run_in_the_interpreter() {
+    assert_eq!(
+        eval("linear", "[1.0, 2.0] + 2.0 * [10.0, 20.0]"),
+        (true, "[21.0, 42.0]".to_string())
+    );
+    assert_eq!(eval("linear", "mean([1.0, 2.0, 6.0])"), (true, "3.0".to_string()));
+}
+
+#[test]
+fn an_operator_checks_shapes_like_any_call() {
+    let src = format!(
+        "{}fn f(a: Vector<3>, b: Vector<4>) -> Vector<3>\n  effects: none\n{{\n  a + b\n}}\n",
+        VECTOR_ADD
+    );
+    let (ok, json) = check_text("opshape", &src);
+    assert!(!ok);
+    assert!(json.contains("its length is 4 but must be n (which is 3)"), "{}", json);
+}
+
+#[test]
+fn an_undefined_operator_is_a_type_error() {
+    let src = format!(
+        "{}fn f(a: Vector<3>, b: Vector<3>) -> Vector<3>\n  effects: none\n{{\n  a * b\n}}\n",
+        VECTOR_ADD
+    );
+    let (ok, json) = check_text("opmissing", &src);
+    assert!(!ok);
+    assert!(json.contains("'*' is not defined for Array<F64> and Array<F64>"), "{}", json);
+}
+
+#[test]
+fn operators_on_numbers_cannot_be_redefined() {
+    let (ok, json) = check_text(
+        "opnumbers",
+        "impl Add for Int {\n  fn add(a: Int, b: Int) -> Int\n    effects: none\n  {\n    a - b\n  }\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("operators on numbers are built in"), "{}", json);
+}
+
+#[test]
+fn an_operator_can_only_be_defined_once_per_pair_of_types() {
+    let src = format!("{}{}", VECTOR_ADD, VECTOR_ADD.replace("type Vector<n: Size> = Array<F64, n>\n", ""));
+    let (ok, json) = check_text("optwice", &src);
+    assert!(!ok);
+    assert!(json.contains("defined twice") || json.contains("already defined"), "{}", json);
 }

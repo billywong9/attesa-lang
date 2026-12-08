@@ -239,6 +239,8 @@ pub struct FnDef {
     pub is_pub: bool,
     /// A `spec fn`: usable only in contracts, and transparent to the prover.
     pub is_spec: bool,
+    /// For a function inside `impl Add for T { ... }`: the trait and `T`.
+    pub op: Option<(String, Ty)>,
     pub line: usize,
 }
 

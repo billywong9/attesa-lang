@@ -14,6 +14,16 @@ pub struct Ctx<'a> {
     pub declared: RefCell<HashSet<String>>,
     /// Text of each distinct floating-point literal; its position names it.
     pub float_lits: RefCell<Vec<String>>,
+    /// Operators defined by impls: key from `op_key` to the function's name.
+    pub ops: HashMap<String, String>,
+    /// Operator expressions resolved to a function, keyed by the address of
+    /// the expression in the syntax tree. Filled in during type checking.
+    pub op_calls: RefCell<HashMap<usize, String>>,
+}
+
+/// The lookup key for an operator: its trait and the base types it joins.
+pub fn op_key(tr: &str, left: &Ty, right: Option<&Ty>) -> String {
+    format!("{}|{}|{}", tr, ty_name(left), right.map(ty_name).unwrap_or_default())
 }
 
 impl<'a> Ctx<'a> {
@@ -26,6 +36,8 @@ impl<'a> Ctx<'a> {
             decls: RefCell::new(vec![]),
             declared: RefCell::new(HashSet::new()),
             float_lits: RefCell::new(vec![]),
+            ops: HashMap::new(),
+            op_calls: RefCell::new(HashMap::new()),
         };
         let mut errs = vec![];
         for td in &m.types {
@@ -47,10 +59,68 @@ impl<'a> Ctx<'a> {
         }
         for f in &m.fns {
             if c.fns.insert(f.name.clone(), f).is_some() {
-                errs.push((f.line, format!("function '{}' is defined twice", f.name)));
+                let what = if f.op.is_some() { "operator" } else { "function" };
+                errs.push((f.line, format!("{} '{}' is defined twice", what, f.name)));
+            }
+        }
+        for f in &m.fns {
+            let (tr, for_ty) = match &f.op {
+                Some(x) => x,
+                None => continue,
+            };
+            let wanted = if tr == "Neg" { 1 } else { 2 };
+            if f.params.len() != wanted {
+                errs.push((f.line, format!("impl {} needs a function of {} parameter(s)", tr, wanted)));
+                continue;
+            }
+            // `for Vector` names a sized alias without its sizes.
+            let for_full = match for_ty {
+                Ty::Named(n) => match c.types.get(n) {
+                    Some(td) if !td.params.is_empty() => {
+                        Ty::App(n.clone(), td.params.iter().map(|_| Expr::Int(0)).collect())
+                    }
+                    _ => for_ty.clone(),
+                },
+                _ => for_ty.clone(),
+            };
+            let left = c.base(&f.params[0].1);
+            if c.base(&for_full) != left {
+                errs.push((
+                    f.line,
+                    format!(
+                        "impl {} for {}: the first parameter must be a {}",
+                        tr,
+                        ty_name(for_ty),
+                        ty_name(for_ty)
+                    ),
+                ));
+                continue;
+            }
+            let right = f.params.get(1).map(|p| c.base(&p.1));
+            let number = |t: &Ty| *t == Ty::Int || *t == Ty::Float;
+            if number(&left) && right.as_ref().map(number).unwrap_or(true) {
+                errs.push((f.line, format!("impl {}: operators on numbers are built in and cannot be redefined", tr)));
+                continue;
+            }
+            let key = op_key(tr, &left, right.as_ref());
+            if c.ops.insert(key, f.name.clone()).is_some() {
+                errs.push((
+                    f.line,
+                    format!("impl {}: this operator is already defined for these types", tr),
+                ));
             }
         }
         (c, errs)
+    }
+
+    /// Record that an operator expression resolves to a function.
+    pub fn note_op(&self, e: &Expr, fname: &str) {
+        self.op_calls.borrow_mut().insert(e as *const Expr as usize, fname.to_string());
+    }
+
+    /// The function an operator expression resolved to, if any.
+    pub fn op_fn(&self, e: &Expr) -> Option<String> {
+        self.op_calls.borrow().get(&(e as *const Expr as usize)).cloned()
     }
 
     /// The type behind a parameterised alias, with its arguments filled in.

@@ -1,0 +1,138 @@
+// Operators on vectors and matrices, defined through impl blocks, and a
+// small linear model written with them. Every shape is proven.
+module linear
+  level: proven
+
+type Vector<n: Size> = Array<F64, n>
+type Matrix<m: Size, n: Size> = Array<Vector<n>, m>
+
+impl Add for Vector {
+  fn add<n: Size>(a: Vector<n>, b: Vector<n>) -> Vector<n>
+    effects: none
+  {
+    var out: Vector<n> = fill(n, 0.0)
+    var i = 0
+    while i < n
+      invariant: 0 <= i and i <= n
+      decreases: n - i
+    {
+      out[i] = a[i] + b[i]
+      i = i + 1
+    }
+    out
+  }
+}
+
+impl Sub for Vector {
+  fn sub<n: Size>(a: Vector<n>, b: Vector<n>) -> Vector<n>
+    effects: none
+  {
+    var out: Vector<n> = fill(n, 0.0)
+    var i = 0
+    while i < n
+      invariant: 0 <= i and i <= n
+      decreases: n - i
+    {
+      out[i] = a[i] - b[i]
+      i = i + 1
+    }
+    out
+  }
+}
+
+// A number times a vector.
+impl Mul for F64 {
+  fn mul<n: Size>(k: F64, v: Vector<n>) -> Vector<n>
+    effects: none
+  {
+    var out: Vector<n> = fill(n, 0.0)
+    var i = 0
+    while i < n
+      invariant: 0 <= i and i <= n
+      decreases: n - i
+    {
+      out[i] = k * v[i]
+      i = i + 1
+    }
+    out
+  }
+}
+
+// A matrix times a vector.
+impl Mul for Matrix {
+  fn mul<m: Size, n: Size>(a: Matrix<m, n>, x: Vector<n>) -> Vector<m>
+    effects: none
+  {
+    var out: Vector<m> = fill(m, 0.0)
+    var i = 0
+    while i < m
+      invariant: 0 <= i and i <= m
+      decreases: m - i
+    {
+      var total = 0.0
+      var j = 0
+      while j < n
+        invariant: 0 <= j and j <= n
+        decreases: n - j
+      {
+        total = total + a[i][j] * x[j]
+        j = j + 1
+      }
+      out[i] = total
+      i = i + 1
+    }
+    out
+  }
+}
+
+pub fn predict(weights: Matrix<2, 3>, bias: Vector<2>, x: Vector<3>) -> Vector<2>
+  intent:  "Apply a linear layer: weights times input, plus bias."
+  effects: none
+  examples:
+    predict([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0.5, 0.5], [2.0, 3.0, 4.0]) == [2.5, 3.5]
+{
+  weights * x + bias
+}
+
+pub fn predict_any<m: Size, n: Size>(weights: Matrix<m, n>, bias: Vector<m>, x: Vector<n>) -> Vector<m>
+  intent:  "Apply a linear layer of any size."
+  effects: none
+  examples:
+    predict_any([[2.0]], [1.0], [3.0]) == [7.0]
+{
+  weights * x + bias
+}
+
+pub fn step<n: Size>(params: Vector<n>, gradient: Vector<n>, rate: F64) -> Vector<n>
+  intent:  "Move parameters a short way against the gradient."
+  effects: none
+  examples:
+    step([1.0, 2.0], [2.0, 4.0], 0.5) == [0.0, 0.0]
+{
+  params - rate * gradient
+}
+
+fn total<n: Size>(a: Vector<n>) -> F64
+  effects: none
+{
+  var sum = 0.0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    sum = sum + a[i]
+    i = i + 1
+  }
+  sum
+}
+
+pub fn mean<n: Size>(a: Vector<n>) -> F64
+  intent:   "Return the average of the elements of a non-empty vector."
+  effects:  none
+  requires: n > 0
+  examples:
+    mean([1.0, 2.0, 3.0]) == 2.0
+{
+  total(a) / float(n)
+}

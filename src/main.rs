@@ -284,7 +284,21 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let (ctx, _) = ctx::Ctx::build(&module);
+            let (ctx, dups) = ctx::Ctx::build(&module);
+            if let Some((line, msg)) = dups.first() {
+                eprintln!("error: line {}: {}", line, msg);
+                return ExitCode::from(1);
+            }
+            // Type-check the module's own expressions and this one, which also
+            // resolves any operators in them.
+            if let Err(msg) = verify::resolve_operators(&module, &ctx) {
+                eprintln!("error: {}", msg);
+                return ExitCode::from(1);
+            }
+            if let Err(msg) = verify::infer(&expr, &HashMap::new(), &ctx) {
+                eprintln!("error: {}", msg);
+                return ExitCode::from(1);
+            }
             let mut it = interp::Interp::new(&ctx, 1_000_000);
             match it.eval(&expr, &HashMap::new(), "eval") {
                 Ok(v) => {
