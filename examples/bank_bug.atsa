@@ -1,0 +1,34 @@
+// The same module with two mistakes an author might make.
+// The checker should reject both and show a concrete counterexample.
+module bank_bug
+  level: proven
+
+type Money = Int where self >= 0
+
+// Mistake 1: nothing stops the balance going negative.
+pub fn withdraw(balance: Money, amount: Money) -> Money
+  intent:  "Take an amount from a balance."
+  effects: none
+  ensures: result == balance - amount
+  examples:
+    withdraw(100, 30) == 70
+{
+  balance - amount
+}
+
+fn checked_withdraw(balance: Money, amount: Money) -> Money
+  effects:  none
+  requires: amount <= balance
+{
+  balance - amount
+}
+
+// Mistake 2: the caller does not establish the callee's precondition.
+pub fn pay_fee(balance: Money) -> Money
+  intent:  "Deduct a fixed fee of 5."
+  effects: none
+  examples:
+    pay_fee(20) == 15
+{
+  checked_withdraw(balance, 5)
+}

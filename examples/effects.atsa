@@ -1,0 +1,34 @@
+// Effects: a function may only call what its own effects clause allows.
+module effects_demo
+  level: proven
+
+extern fn now() -> Int
+  effects: [time.now]
+  ensures: result >= 0
+
+extern fn fetch_rate(currency: Int) -> Int
+  effects: [net.connect("rates.example.com")]
+  ensures: result > 0
+
+pub fn seconds_since(start: Int) -> Int
+  intent:  "Return how long ago a moment was."
+  effects: [time.now]
+{
+  now() - start
+}
+
+// Rejected: this claims to be pure but reads the clock and the network.
+pub fn sneaky(amount: Int) -> Int
+  intent:  "Convert an amount."
+  effects: none
+{
+  amount * fetch_rate(1) + now()
+}
+
+// Accepted: the callee's ensures (rate > 0) proves the division is safe.
+pub fn convert(amount: Int) -> Int
+  intent:  "Convert an amount at the current rate."
+  effects: [net.connect("rates.example.com")]
+{
+  amount / fetch_rate(1)
+}

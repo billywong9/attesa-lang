@@ -1,0 +1,31 @@
+// A module at level: checked. A contract the solver cannot prove is kept
+// and enforced at runtime, and the function must declare the abort effect.
+module checked_demo
+  level: checked
+
+type Natural = Int where self >= 0
+
+// Proven: no runtime check is needed, even at this level.
+pub fn isqrt_from(n: Natural, guess: Natural) -> Natural
+  intent:    "Find the largest whole number, at most guess, whose square does not exceed n."
+  effects:   none
+  ensures:   result * result <= n
+  ensures:   result <= guess
+  decreases: guess
+  examples:
+    isqrt_from(17, 17) == 4
+    isqrt_from(16, 16) == 4
+{
+  if guess * guess <= n { guess } else { isqrt_from(n, guess - 1) }
+}
+
+// True, but beyond the solver: the product of consecutive numbers is even.
+pub fn pairs(n: Natural) -> Natural
+  intent:  "Count the handshakes among n + 1 people."
+  effects: [abort]
+  ensures: 2 * result == n * (n + 1)
+  examples:
+    pairs(4) == 10
+{
+  (n * (n + 1)) / 2
+}

@@ -1,0 +1,157 @@
+//! Syntax tree for the Attesa subset the prototype understands.
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ty {
+    Int,
+    Bool,
+    Named(String),
+}
+
+pub fn ty_name(t: &Ty) -> String {
+    match t {
+        Ty::Int => "Int".into(),
+        Ty::Bool => "Bool".into(),
+        Ty::Named(n) => n.clone(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Implies,
+}
+
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Int(i128),
+    Bool(bool),
+    Var(String),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// Function call: name, arguments, source line.
+    Call(String, Vec<Expr>, usize),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `let name (: Ty)? = value` followed by the rest of the block.
+    Let(String, Option<Ty>, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeDef {
+    pub name: String,
+    pub base: Ty,
+    pub pred: Option<Expr>,
+    pub line: usize,
+}
+
+/// One contract clause, with its source text kept for diagnostics.
+#[derive(Debug, Clone)]
+pub struct Clause {
+    pub expr: Expr,
+    pub checked: bool,
+    pub text: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDef {
+    pub name: String,
+    pub params: Vec<(String, Ty)>,
+    pub ret: Ty,
+    pub intent: Option<String>,
+    pub effects: Vec<String>,
+    pub requires: Vec<Clause>,
+    pub ensures: Vec<Clause>,
+    pub decreases: Option<Expr>,
+    pub examples: Vec<Clause>,
+    pub body: Option<Expr>,
+    pub is_extern: bool,
+    pub is_pub: bool,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Level {
+    Strict,
+    Proven,
+    Checked,
+}
+
+pub fn level_name(l: Level) -> &'static str {
+    match l {
+        Level::Strict => "strict",
+        Level::Proven => "proven",
+        Level::Checked => "checked",
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub name: String,
+    pub level: Level,
+    pub types: Vec<TypeDef>,
+    pub fns: Vec<FnDef>,
+}
+
+fn op_text(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Implies => "implies",
+    }
+}
+
+/// Render an expression back to source-like text.
+pub fn fmt_expr(e: &Expr) -> String {
+    match e {
+        Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
+        Expr::Var(n) => n.clone(),
+        Expr::Unary(UnOp::Neg, a) => format!("-{}", fmt_atom(a)),
+        Expr::Unary(UnOp::Not, a) => format!("not {}", fmt_atom(a)),
+        Expr::Binary(op, a, b) => format!("{} {} {}", fmt_atom(a), op_text(*op), fmt_atom(b)),
+        Expr::Call(n, args, _) => {
+            let a: Vec<String> = args.iter().map(fmt_expr).collect();
+            format!("{}({})", n, a.join(", "))
+        }
+        Expr::If(c, t, el) => {
+            format!("if {} {{ {} }} else {{ {} }}", fmt_expr(c), fmt_expr(t), fmt_expr(el))
+        }
+        Expr::Let(n, _, v, rest) => format!("let {} = {} {}", n, fmt_expr(v), fmt_expr(rest)),
+    }
+}
+
+fn fmt_atom(e: &Expr) -> String {
+    match e {
+        Expr::Int(_) | Expr::Bool(_) | Expr::Var(_) | Expr::Call(..) => fmt_expr(e),
+        _ => format!("({})", fmt_expr(e)),
+    }
+}

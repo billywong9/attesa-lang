@@ -1,0 +1,110 @@
+// Arithmetic helpers, including recursive functions with termination measures.
+module math
+  level: proven
+
+type Natural = Int where self >= 0
+type Positive = Int where self > 0
+type Percent = Int where 0 <= self and self <= 100
+
+pub fn abs(x: Int) -> Natural
+  intent:  "Return the magnitude of a number."
+  effects: none
+  ensures: result == x or result == -x
+  examples:
+    abs(-4) == 4
+    abs(7) == 7
+{
+  if x < 0 { -x } else { x }
+}
+
+pub fn max(a: Int, b: Int) -> Int
+  intent:  "Return the larger of two numbers."
+  effects: none
+  ensures: result >= a and result >= b
+  ensures: result == a or result == b
+  examples:
+    max(3, 9) == 9
+{
+  if a >= b { a } else { b }
+}
+
+pub fn clamp(x: Int, low: Int, high: Int) -> Int
+  intent:   "Limit a number to a range."
+  effects:  none
+  requires: low <= high
+  ensures:  low <= result and result <= high
+  ensures:  low <= x and x <= high implies result == x
+  examples:
+    clamp(15, 0, 10) == 10
+    clamp(-3, 0, 10) == 0
+    clamp(4, 0, 10) == 4
+{
+  if x < low { low } else if x > high { high } else { x }
+}
+
+pub fn percent_of(part: Natural, whole: Positive) -> Percent
+  intent:   "Express a part as a whole-number percentage of a total."
+  effects:  none
+  requires: part <= whole
+  examples:
+    percent_of(1, 4) == 25
+    percent_of(3, 3) == 100
+{
+  (part * 100) / whole
+}
+
+pub fn average(a: Int, b: Int) -> Int
+  intent:  "Return the midpoint of two numbers, rounded down."
+  effects: none
+  ensures: (a <= b implies a <= result and result <= b)
+  examples:
+    average(2, 8) == 5
+{
+  (a + b) / 2
+}
+
+pub fn sum_to(n: Natural) -> Natural
+  intent:    "Add the whole numbers from 0 to n."
+  effects:   none
+  ensures:   2 * result == n * (n + 1)
+  decreases: n
+  examples:
+    sum_to(4) == 10
+    sum_to(0) == 0
+{
+  if n == 0 { 0 } else { n + sum_to(n - 1) }
+}
+
+pub fn factorial(n: Natural) -> Positive
+  intent:    "Multiply the whole numbers from 1 to n."
+  effects:   none
+  ensures:   result >= n
+  decreases: n
+  examples:
+    factorial(5) == 120
+{
+  if n <= 1 { 1 } else { n * factorial(n - 1) }
+}
+
+pub fn gcd(a: Natural, b: Natural) -> Natural
+  intent:    "Return the greatest common divisor of two numbers."
+  effects:   none
+  ensures:   b == 0 implies result == a
+  decreases: b
+  examples:
+    gcd(12, 18) == 6
+    gcd(7, 0) == 7
+{
+  if b == 0 { a } else { gcd(b, a % b) }
+}
+
+pub fn power(base: Int, exponent: Natural) -> Int
+  intent:    "Raise a number to a whole-number power."
+  effects:   none
+  ensures:   base >= 1 implies result >= 1
+  decreases: exponent
+  examples:
+    power(2, 10) == 1024
+{
+  if exponent == 0 { 1 } else { base * power(base, exponent - 1) }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "attesa"
+version = "0.1.0"
+edition = "2021"
+description = "Prototype checker for the Attesa language"
+
+[[bin]]
+name = "attesa"
+path = "src/main.rs"
+
+[dependencies]

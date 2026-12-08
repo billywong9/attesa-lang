@@ -1,0 +1,54 @@
+// Account arithmetic. Every contract here is proven for all inputs.
+module bank
+  level: proven
+
+type Money = Int where self >= 0
+
+pub fn deposit(balance: Money, amount: Money) -> Money
+  intent:   "Add an amount to a balance."
+  effects:  none
+  requires: amount > 0
+  ensures:  result == balance + amount
+  ensures:  result > balance
+  examples:
+    deposit(100, 30) == 130
+{
+  balance + amount
+}
+
+pub fn withdraw(balance: Money, amount: Money) -> Money
+  intent:   "Take an amount from a balance that can cover it."
+  effects:  none
+  requires: amount <= balance
+  ensures:  result == balance - amount
+  examples:
+    withdraw(100, 30) == 70
+    withdraw(5, 5) == 0
+{
+  balance - amount
+}
+
+pub fn safe_withdraw(balance: Money, amount: Money) -> Money
+  intent:  "Withdraw if funds allow, otherwise leave the balance unchanged."
+  effects: none
+  ensures: result <= balance
+  ensures: amount <= balance implies result == balance - amount
+  examples:
+    safe_withdraw(10, 30) == 10
+    safe_withdraw(50, 30) == 20
+{
+  if amount <= balance { withdraw(balance, amount) } else { balance }
+}
+
+pub fn transfer_total(from: Money, to: Money, amount: Money) -> Money
+  intent:   "Return the combined balance after a transfer, to show money is conserved."
+  effects:  none
+  requires: amount <= from
+  ensures:  result == from + to
+  examples:
+    transfer_total(100, 0, 30) == 100
+{
+  let from2 = withdraw(from, amount)
+  let to2: Money = to + amount
+  from2 + to2
+}

@@ -1,0 +1,467 @@
+//! Recursive-descent parser for the prototype subset of Attesa.
+
+use crate::ast::*;
+use crate::lexer::{Tok, Token};
+
+pub type PResult<T> = Result<T, (usize, String)>;
+
+const CLAUSES: [&str; 6] = ["intent", "effects", "requires", "ensures", "decreases", "examples"];
+const ITEM_WORDS: [&str; 4] = ["fn", "type", "pub", "extern"];
+
+pub struct Parser<'a> {
+    src: &'a str,
+    toks: Vec<Token>,
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    pub fn new(src: &'a str, toks: Vec<Token>) -> Self {
+        Parser { src, toks, pos: 0 }
+    }
+
+    fn peek(&self) -> &Tok {
+        &self.toks[self.pos].tok
+    }
+
+    fn peek_at(&self, n: usize) -> &Tok {
+        let i = (self.pos + n).min(self.toks.len() - 1);
+        &self.toks[i].tok
+    }
+
+    fn line(&self) -> usize {
+        self.toks[self.pos].line
+    }
+
+    fn next(&mut self) -> Token {
+        let t = self.toks[self.pos].clone();
+        if self.pos < self.toks.len() - 1 {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn is_sym(&self, s: &str) -> bool {
+        matches!(self.peek(), Tok::Sym(x) if *x == s)
+    }
+
+    fn is_kw(&self, s: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(x) if x == s)
+    }
+
+    fn eat_sym(&mut self, s: &str) -> bool {
+        if self.is_sym(s) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_kw(&mut self, s: &str) -> bool {
+        if self.is_kw(s) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self.peek() {
+            Tok::Ident(s) => format!("'{}'", s),
+            Tok::Int(n) => format!("'{}'", n),
+            Tok::Str(_) => "a string".into(),
+            Tok::Sym(s) => format!("'{}'", s),
+            Tok::Eof => "end of file".into(),
+        }
+    }
+
+    fn err<T>(&self, msg: String) -> PResult<T> {
+        Err((self.line(), msg))
+    }
+
+    fn expect_sym(&mut self, s: &str) -> PResult<()> {
+        if self.eat_sym(s) {
+            Ok(())
+        } else {
+            self.err(format!("expected '{}', found {}", s, self.describe()))
+        }
+    }
+
+    fn ident(&mut self) -> PResult<String> {
+        match self.peek().clone() {
+            Tok::Ident(s) => {
+                self.next();
+                Ok(s)
+            }
+            _ => self.err(format!("expected a name, found {}", self.describe())),
+        }
+    }
+
+    /// True when the next tokens begin a contract clause such as `requires:`.
+    fn at_clause(&self) -> bool {
+        let is_clause_word = matches!(self.peek(), Tok::Ident(k) if CLAUSES.contains(&k.as_str()));
+        if !is_clause_word {
+            return false;
+        }
+        match self.peek_at(1) {
+            Tok::Sym(":") => true,
+            Tok::Sym("(") => matches!(self.peek_at(2), Tok::Ident(w) if w == "checked"),
+            _ => false,
+        }
+    }
+
+    fn starts_expr(&self) -> bool {
+        match self.peek() {
+            Tok::Int(_) => true,
+            Tok::Ident(k) => !ITEM_WORDS.contains(&k.as_str()),
+            Tok::Sym("(") | Tok::Sym("-") => true,
+            _ => false,
+        }
+    }
+
+    pub fn module(&mut self) -> PResult<Module> {
+        let mut m = Module { name: "main".into(), level: Level::Proven, types: vec![], fns: vec![] };
+        if self.eat_kw("module") {
+            let mut name = self.ident()?;
+            while self.eat_sym(".") {
+                name.push('.');
+                name.push_str(&self.ident()?);
+            }
+            m.name = name;
+        }
+        if self.is_kw("level") && matches!(self.peek_at(1), Tok::Sym(":")) {
+            self.next();
+            self.next();
+            let l = self.ident()?;
+            m.level = match l.as_str() {
+                "strict" => Level::Strict,
+                "proven" => Level::Proven,
+                "checked" => Level::Checked,
+                _ => {
+                    return self
+                        .err(format!("unknown level '{}': use strict, proven or checked", l))
+                }
+            };
+        }
+        loop {
+            if matches!(self.peek(), Tok::Eof) {
+                break;
+            }
+            if self.is_kw("type") {
+                m.types.push(self.type_def()?);
+            } else if self.is_kw("pub") || self.is_kw("extern") || self.is_kw("fn") {
+                m.fns.push(self.fn_def()?);
+            } else {
+                return self.err(format!("expected 'type' or 'fn', found {}", self.describe()));
+            }
+        }
+        Ok(m)
+    }
+
+    fn ty(&mut self) -> PResult<Ty> {
+        let n = self.ident()?;
+        Ok(match n.as_str() {
+            "Int" => Ty::Int,
+            "Bool" => Ty::Bool,
+            _ => Ty::Named(n),
+        })
+    }
+
+    fn type_def(&mut self) -> PResult<TypeDef> {
+        let line = self.line();
+        self.next(); // 'type'
+        let name = self.ident()?;
+        self.expect_sym("=")?;
+        let base = self.ty()?;
+        let pred = if self.eat_kw("where") { Some(self.expr()?) } else { None };
+        Ok(TypeDef { name, base, pred, line })
+    }
+
+    fn clause(&mut self, checked: bool) -> PResult<Clause> {
+        let line = self.line();
+        let start = self.toks[self.pos].start;
+        let expr = self.expr()?;
+        let end = self.toks[self.pos - 1].end;
+        let text = self.src[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
+        Ok(Clause { expr, checked, text, line })
+    }
+
+    fn effects(&mut self) -> PResult<Vec<String>> {
+        if self.eat_kw("none") {
+            return Ok(vec![]);
+        }
+        self.expect_sym("[")?;
+        let mut out = vec![];
+        while !self.is_sym("]") {
+            let start = self.toks[self.pos].start;
+            self.ident()?;
+            while self.eat_sym(".") {
+                self.ident()?;
+            }
+            if self.eat_sym("(") {
+                let mut depth = 1;
+                while depth > 0 {
+                    match self.peek() {
+                        Tok::Sym("(") => depth += 1,
+                        Tok::Sym(")") => depth -= 1,
+                        Tok::Eof => return self.err("unclosed '(' in effect".into()),
+                        _ => {}
+                    }
+                    self.next();
+                }
+            }
+            let end = self.toks[self.pos - 1].end;
+            let text: String = self.src[start..end].split_whitespace().collect();
+            out.push(text);
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        self.expect_sym("]")?;
+        Ok(out)
+    }
+
+    fn fn_def(&mut self) -> PResult<FnDef> {
+        let line = self.line();
+        let is_pub = self.eat_kw("pub");
+        let is_extern = self.eat_kw("extern");
+        if !self.eat_kw("fn") {
+            return self.err(format!("expected 'fn', found {}", self.describe()));
+        }
+        let name = self.ident()?;
+        self.expect_sym("(")?;
+        let mut params = vec![];
+        while !self.is_sym(")") {
+            let p = self.ident()?;
+            self.expect_sym(":")?;
+            let t = self.ty()?;
+            params.push((p, t));
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        self.expect_sym(")")?;
+        self.expect_sym("->")?;
+        let ret = self.ty()?;
+
+        let mut f = FnDef {
+            name,
+            params,
+            ret,
+            intent: None,
+            effects: vec![],
+            requires: vec![],
+            ensures: vec![],
+            decreases: None,
+            examples: vec![],
+            body: None,
+            is_extern,
+            is_pub,
+            line,
+        };
+
+        while self.at_clause() {
+            let kw = self.ident()?;
+            let mut checked = false;
+            if self.eat_sym("(") {
+                self.ident()?; // 'checked', guaranteed by at_clause
+                self.expect_sym(")")?;
+                checked = true;
+            }
+            self.expect_sym(":")?;
+            if checked && kw != "ensures" {
+                return self.err(format!("'(checked)' is only allowed on ensures, not {}", kw));
+            }
+            match kw.as_str() {
+                "intent" => match self.next().tok {
+                    Tok::Str(s) => f.intent = Some(s),
+                    _ => return self.err("intent must be a string in double quotes".into()),
+                },
+                "effects" => f.effects = self.effects()?,
+                "requires" => f.requires.push(self.clause(false)?),
+                "ensures" => f.ensures.push(self.clause(checked)?),
+                "decreases" => f.decreases = Some(self.expr()?),
+                "examples" => {
+                    while self.starts_expr() && !self.at_clause() {
+                        f.examples.push(self.clause(false)?);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        if self.is_sym("{") {
+            if is_extern {
+                return self.err("an extern function cannot have a body".into());
+            }
+            f.body = Some(self.block()?);
+        } else if !is_extern {
+            return self.err(format!("expected '{{' to start the body of '{}', found {}", f.name, self.describe()));
+        }
+        Ok(f)
+    }
+
+    fn block(&mut self) -> PResult<Expr> {
+        self.expect_sym("{")?;
+        let e = self.block_body()?;
+        self.expect_sym("}")?;
+        Ok(e)
+    }
+
+    fn block_body(&mut self) -> PResult<Expr> {
+        if self.eat_kw("let") {
+            let name = self.ident()?;
+            let ty = if self.eat_sym(":") { Some(self.ty()?) } else { None };
+            self.expect_sym("=")?;
+            let v = self.expr()?;
+            let rest = self.block_body()?;
+            Ok(Expr::Let(name, ty, Box::new(v), Box::new(rest)))
+        } else {
+            self.expr()
+        }
+    }
+
+    pub fn expr(&mut self) -> PResult<Expr> {
+        let l = self.or()?;
+        if self.eat_kw("implies") {
+            let r = self.expr()?;
+            return Ok(Expr::Binary(BinOp::Implies, Box::new(l), Box::new(r)));
+        }
+        Ok(l)
+    }
+
+    fn or(&mut self) -> PResult<Expr> {
+        let mut l = self.and()?;
+        while self.eat_kw("or") {
+            let r = self.and()?;
+            l = Expr::Binary(BinOp::Or, Box::new(l), Box::new(r));
+        }
+        Ok(l)
+    }
+
+    fn and(&mut self) -> PResult<Expr> {
+        let mut l = self.not()?;
+        while self.eat_kw("and") {
+            let r = self.not()?;
+            l = Expr::Binary(BinOp::And, Box::new(l), Box::new(r));
+        }
+        Ok(l)
+    }
+
+    fn not(&mut self) -> PResult<Expr> {
+        if self.eat_kw("not") {
+            let e = self.not()?;
+            return Ok(Expr::Unary(UnOp::Not, Box::new(e)));
+        }
+        self.cmp()
+    }
+
+    fn cmp(&mut self) -> PResult<Expr> {
+        let l = self.add()?;
+        let op = match self.peek() {
+            Tok::Sym("==") => BinOp::Eq,
+            Tok::Sym("!=") => BinOp::Ne,
+            Tok::Sym("<=") => BinOp::Le,
+            Tok::Sym(">=") => BinOp::Ge,
+            Tok::Sym("<") => BinOp::Lt,
+            Tok::Sym(">") => BinOp::Gt,
+            _ => return Ok(l),
+        };
+        self.next();
+        let r = self.add()?;
+        Ok(Expr::Binary(op, Box::new(l), Box::new(r)))
+    }
+
+    fn add(&mut self) -> PResult<Expr> {
+        let mut l = self.mul()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Sym("+") => BinOp::Add,
+                Tok::Sym("-") => BinOp::Sub,
+                _ => return Ok(l),
+            };
+            self.next();
+            let r = self.mul()?;
+            l = Expr::Binary(op, Box::new(l), Box::new(r));
+        }
+    }
+
+    fn mul(&mut self) -> PResult<Expr> {
+        let mut l = self.unary()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Sym("*") => BinOp::Mul,
+                Tok::Sym("/") => BinOp::Div,
+                Tok::Sym("%") => BinOp::Mod,
+                _ => return Ok(l),
+            };
+            self.next();
+            let r = self.unary()?;
+            l = Expr::Binary(op, Box::new(l), Box::new(r));
+        }
+    }
+
+    fn unary(&mut self) -> PResult<Expr> {
+        if self.eat_sym("-") {
+            let e = self.unary()?;
+            return Ok(Expr::Unary(UnOp::Neg, Box::new(e)));
+        }
+        self.primary()
+    }
+
+    fn primary(&mut self) -> PResult<Expr> {
+        match self.peek().clone() {
+            Tok::Int(n) => {
+                self.next();
+                Ok(Expr::Int(n))
+            }
+            Tok::Sym("(") => {
+                self.next();
+                let e = self.expr()?;
+                self.expect_sym(")")?;
+                Ok(e)
+            }
+            Tok::Ident(id) => match id.as_str() {
+                "true" => {
+                    self.next();
+                    Ok(Expr::Bool(true))
+                }
+                "false" => {
+                    self.next();
+                    Ok(Expr::Bool(false))
+                }
+                "if" => {
+                    self.next();
+                    let c = self.expr()?;
+                    let t = self.block()?;
+                    if !self.eat_kw("else") {
+                        return self.err("'if' needs an 'else' branch".into());
+                    }
+                    let e = if self.is_kw("if") { self.primary()? } else { self.block()? };
+                    Ok(Expr::If(Box::new(c), Box::new(t), Box::new(e)))
+                }
+                _ => {
+                    let t = self.next();
+                    // A call's '(' must sit on the same line as the name, so a
+                    // parenthesised expression on the next line is not swallowed.
+                    if self.is_sym("(") && self.line() == t.line {
+                        self.next();
+                        let mut args = vec![];
+                        while !self.is_sym(")") {
+                            args.push(self.expr()?);
+                            if !self.eat_sym(",") {
+                                break;
+                            }
+                        }
+                        self.expect_sym(")")?;
+                        Ok(Expr::Call(id, args, t.line))
+                    } else {
+                        Ok(Expr::Var(id))
+                    }
+                }
+            },
+            _ => self.err(format!("expected an expression, found {}", self.describe())),
+        }
+    }
+}
