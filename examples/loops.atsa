@@ -1,0 +1,136 @@
+// Loops with invariants and mutable local variables.
+// An invariant states what stays true on every pass; the checker proves it
+// holds at the start and is preserved by the body, then uses it afterwards.
+module loops
+  level: proven
+
+type Natural = Int where self >= 0
+type Positive = Int where self > 0
+
+type Account = {
+  id: Int,
+  balance: Natural,
+}
+
+pub fn sum_below(n: Natural) -> Natural
+  intent:  "Add the whole numbers from 0 up to, but not including, n."
+  effects: none
+  ensures: 2 * result == n * (n - 1)
+  examples:
+    sum_below(5) == 10
+    sum_below(0) == 0
+{
+  var total = 0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: 2 * total == i * (i - 1)
+    decreases: n - i
+  {
+    total = total + i
+    i = i + 1
+  }
+  total
+}
+
+pub fn multiply(a: Natural, b: Int) -> Int
+  intent:  "Multiply by repeated addition."
+  effects: none
+  ensures: result == a * b
+  examples:
+    multiply(4, 6) == 24
+    multiply(3, -2) == -6
+{
+  var product = 0
+  var done = 0
+  while done < a
+    invariant: 0 <= done and done <= a
+    invariant: product == done * b
+    decreases: a - done
+  {
+    product = product + b
+    done = done + 1
+  }
+  product
+}
+
+pub fn quotient(n: Natural, d: Positive) -> Natural
+  intent:  "Divide by repeated subtraction, discarding the remainder."
+  effects: none
+  ensures: result * d <= n and n < (result + 1) * d
+  examples:
+    quotient(17, 5) == 3
+    quotient(4, 5) == 0
+{
+  var q: Natural = 0
+  var rest: Natural = n
+  while rest >= d
+    invariant: n == q * d + rest
+    decreases: rest
+  {
+    rest = rest - d
+    q = q + 1
+  }
+  q
+}
+
+pub fn largest(a: Int, b: Int, c: Int) -> Int
+  intent:  "Return the largest of three numbers."
+  effects: none
+  ensures: result >= a and result >= b and result >= c
+  ensures: result == a or result == b or result == c
+  examples:
+    largest(3, 9, 4) == 9
+{
+  var best = a
+  if b > best {
+    best = b
+  }
+  if c > best {
+    best = c
+  }
+  best
+}
+
+pub fn gcd(a: Natural, b: Natural) -> Natural
+  intent:  "Return the greatest common divisor, by Euclid's method."
+  effects: none
+  ensures: b == 0 implies result == a
+  examples:
+    gcd(12, 18) == 6
+    gcd(7, 0) == 7
+{
+  var x: Natural = a
+  var y: Natural = b
+  while y != 0
+    invariant: b == 0 implies x == a and y == 0
+    decreases: y
+  {
+    let next = x % y
+    x = y
+    y = next
+  }
+  x
+}
+
+pub fn pay_in(account: Account, deposits: Natural, each: Natural) -> Account
+  intent:  "Pay the same amount into an account a number of times."
+  effects: none
+  ensures: result.balance == account.balance + deposits * each
+  ensures: result.id == account.id
+  examples:
+    pay_in(Account { id: 7, balance: 10 }, 3, 5) == Account { id: 7, balance: 25 }
+{
+  var current = account
+  var paid = 0
+  while paid < deposits
+    invariant: 0 <= paid and paid <= deposits
+    invariant: current.id == account.id
+    invariant: current.balance == account.balance + paid * each
+    decreases: deposits - paid
+  {
+    current = current with { balance: current.balance + each }
+    paid = paid + 1
+  }
+  current
+}

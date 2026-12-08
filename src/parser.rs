@@ -452,16 +452,41 @@ impl<'a> Parser<'a> {
         e
     }
 
+    /// The inside of a block: statements, then an optional final value.
     fn block_body(&mut self) -> PResult<Expr> {
-        if self.eat_kw("let") {
+        if self.is_sym("}") {
+            return Ok(Expr::Unit);
+        }
+        if self.is_kw("let") || self.is_kw("var") {
+            let mutable = self.is_kw("var");
+            self.next();
             let name = self.ident()?;
             let ty = if self.eat_sym(":") { Some(self.ty()?) } else { None };
             self.expect_sym("=")?;
             let v = self.expr()?;
             let rest = self.block_body()?;
-            Ok(Expr::Let(name, ty, Box::new(v), Box::new(rest)))
+            return Ok(if mutable {
+                Expr::VarDecl(name, ty, Box::new(v), Box::new(rest))
+            } else {
+                Expr::Let(name, ty, Box::new(v), Box::new(rest))
+            });
+        }
+        if let Tok::Ident(name) = self.peek().clone() {
+            if matches!(self.peek_at(1), Tok::Sym("=")) {
+                let line = self.line();
+                self.next();
+                self.next();
+                let v = self.expr()?;
+                let rest = self.block_body()?;
+                return Ok(Expr::Assign(name, Box::new(v), Box::new(rest), line));
+            }
+        }
+        let e = self.expr()?;
+        if self.is_sym("}") {
+            Ok(e)
         } else {
-            self.expr()
+            let rest = self.block_body()?;
+            Ok(Expr::Seq(Box::new(e), Box::new(rest)))
         }
     }
 
@@ -582,11 +607,39 @@ impl<'a> Parser<'a> {
                     self.next();
                     let c = self.subject()?;
                     let t = self.block()?;
-                    if !self.eat_kw("else") {
-                        return self.err("'if' needs an 'else' branch".into());
-                    }
-                    let e = if self.is_kw("if") { self.primary()? } else { self.block()? };
+                    let e = if self.eat_kw("else") {
+                        if self.is_kw("if") {
+                            self.primary()?
+                        } else {
+                            self.block()?
+                        }
+                    } else {
+                        Expr::Unit
+                    };
                     Ok(Expr::If(Box::new(c), Box::new(t), Box::new(e)))
+                }
+                "while" => {
+                    let line = self.line();
+                    self.next();
+                    let cond = self.subject()?;
+                    let mut invariants = vec![];
+                    let mut decreases = None;
+                    loop {
+                        let colon = matches!(self.peek_at(1), Tok::Sym(":"));
+                        if self.is_kw("invariant") && colon {
+                            self.next();
+                            self.next();
+                            invariants.push(self.clause(false)?);
+                        } else if self.is_kw("decreases") && colon {
+                            self.next();
+                            self.next();
+                            decreases = Some(self.expr()?);
+                        } else {
+                            break;
+                        }
+                    }
+                    let body = self.block()?;
+                    Ok(Expr::While(Box::new(WhileLoop { cond, invariants, decreases, body, line })))
                 }
                 "match" => {
                     self.next();

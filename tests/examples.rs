@@ -160,3 +160,82 @@ fn recursive_types_are_reported_as_unsupported() {
     assert!(!ok);
     assert!(json.contains("recursive types are not supported yet"), "{}", json);
 }
+
+#[test]
+fn loops_with_invariants_are_fully_proven() {
+    let (ok, json) = check("loops");
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"proven\": 45,"), "{}", json);
+    assert!(json.contains("\"failed\": 0,"), "{}", json);
+    assert!(json.contains("\"examples_failed\": 0,"), "{}", json);
+}
+
+#[test]
+fn every_loop_mistake_is_rejected() {
+    let (ok, json) = check("loops_bug");
+    assert!(!ok);
+    // Off by one: a real failure, confirmed by running it.
+    assert!(json.contains("\"function\": \"sum_below\""), "{}", json);
+    assert!(json.contains("sum_below returned 10"), "{}", json);
+    // Correct code with an invariant too weak to prove it: not proven, not refuted.
+    assert!(json.contains("\"code\": \"E0402\", \"severity\": \"error\", \"kind\": \"not_proven\", \"function\": \"multiply\""), "{}", json);
+    assert!(json.contains("a loop invariant may say too little"), "{}", json);
+    // A loop that never advances fails its termination proof.
+    assert!(json.contains("\"code\": \"E0404\", \"severity\": \"error\", \"kind\": \"termination\", \"function\": \"count_up\""), "{}", json);
+    assert!(json.contains("did not finish within the step limit"), "{}", json);
+    // A false invariant is refuted.
+    assert!(json.contains("the loop invariant left == n became false"), "{}", json);
+}
+
+/// Regression test. What holds after a loop ends must not be used to prove
+/// anything inside the loop: doing so once made a non-terminating loop and a
+/// false invariant both pass.
+#[test]
+fn facts_from_after_a_loop_do_not_leak_into_it() {
+    let (ok, json) = check_text(
+        "leak",
+        "fn stuck(n: Int) -> Int\n  effects: none\n  requires: n > 0\n{\n  var i = 0\n  while i < n\n    invariant: i == 0\n    decreases: n - i\n  {\n    i = i\n  }\n  i\n}\n",
+    );
+    assert!(!ok, "{}", json);
+    assert!(json.contains("\"kind\": \"termination\""), "{}", json);
+}
+
+#[test]
+fn a_value_cannot_change_an_outer_variable() {
+    let (ok, json) = check_text(
+        "valueassign",
+        "fn f(c: Bool) -> Int\n  effects: none\n{\n  var x = 0\n  let y = if c { x = 1\n 5 } else { 6 }\n  x + y\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("cannot assign to 'x' here"), "{}", json);
+}
+
+#[test]
+fn reusing_a_name_is_rejected() {
+    let (ok, json) = check_text(
+        "shadow",
+        "fn f(x: Int) -> Int\n  effects: none\n{\n  let x = 1\n  x\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("reusing a name is not allowed"), "{}", json);
+}
+
+#[test]
+fn a_parameter_cannot_be_assigned() {
+    let (ok, json) = check_text(
+        "paramassign",
+        "fn f(x: Int) -> Int\n  effects: none\n{\n  x = x + 1\n  x\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("cannot assign to 'x' here"), "{}", json);
+}
+
+#[test]
+fn a_loop_needs_a_decreases_clause() {
+    let (ok, json) = check_text(
+        "nodecreases",
+        "fn f(n: Int) -> Int\n  effects: none\n{\n  var i = 0\n  while i < n {\n    i = i + 1\n  }\n  i\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("this loop has no decreases clause"), "{}", json);
+}

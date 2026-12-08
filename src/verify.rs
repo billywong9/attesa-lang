@@ -6,7 +6,7 @@ use crate::ast::*;
 use crate::ctx::Ctx;
 use crate::interp::{val_text, Interp, RunErr, Val};
 use crate::smt::{parse_all, run_z3, value_text, S};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Names in scope while translating: solver term and base type.
@@ -91,6 +91,8 @@ fn sort(ctx: &Ctx, t: &Ty) -> String {
         Ty::Int => "Int".into(),
         Ty::Bool => "Bool".into(),
         Ty::Named(n) => format!("T_{}", n),
+        // Statements have no value, so this sort is never used in a formula.
+        Ty::Unit => "Bool".into(),
     }
 }
 
@@ -138,6 +140,7 @@ fn datatype_decls(ctx: &Ctx, order: &[&TypeDef]) -> String {
 /// Turn a solver value into an interpreter value of the given type.
 fn val_from_s(ctx: &Ctx, ty: &Ty, s: &S) -> Option<Val> {
     match ctx.base(ty) {
+        Ty::Unit => None,
         Ty::Int => value_text(s).parse::<i128>().ok().map(Val::Int),
         Ty::Bool => match s {
             S::A(a) if a == "true" => Some(Val::Bool(true)),
@@ -205,7 +208,97 @@ fn want(found: &Ty, expected: &Ty, what: &str) -> Result<(), String> {
 }
 
 fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> {
+    infer_m(e, tenv, &HashSet::new(), ctx)
+}
+
+fn unused_name(tenv: &HashMap<String, Ty>, n: &str) -> Result<(), String> {
+    if tenv.contains_key(n) {
+        Err(format!("'{}' is already defined here; reusing a name is not allowed", n))
+    } else {
+        Ok(())
+    }
+}
+
+/// Infer a type. `mset` holds the variables that may be assigned at this
+/// point. Sub-expressions used for their value get an empty set, so a value
+/// can never change a variable declared outside it.
+fn infer_m(
+    e: &Expr,
+    tenv: &HashMap<String, Ty>,
+    mset: &HashSet<String>,
+    ctx: &Ctx,
+) -> Result<Ty, String> {
     Ok(match e {
+        Expr::Unit => Ty::Unit,
+        Expr::VarDecl(n, ann, v, rest) => {
+            unused_name(tenv, n)?;
+            let tv = infer(v, tenv, ctx)?;
+            if tv == Ty::Unit {
+                return Err(format!("'{}' is given no value", n));
+            }
+            if let Some(a) = ann {
+                let ba = ctx.base(a);
+                if ba != tv {
+                    return Err(format!(
+                        "'{}' is declared {} but its value is {}",
+                        n,
+                        ty_name(a),
+                        ty_name(&tv)
+                    ));
+                }
+            }
+            let mut env2 = tenv.clone();
+            env2.insert(n.clone(), tv);
+            let mut m2 = mset.clone();
+            m2.insert(n.clone());
+            infer_m(rest, &env2, &m2, ctx)?
+        }
+        Expr::Assign(n, v, rest, _) => {
+            let tvar = match tenv.get(n) {
+                Some(t) => t.clone(),
+                None => return Err(format!("unknown name '{}'", n)),
+            };
+            if !mset.contains(n) {
+                return Err(format!(
+                    "cannot assign to '{}' here: only a 'var' can be changed, and not from inside an expression used for its value",
+                    n
+                ));
+            }
+            let tv = infer(v, tenv, ctx)?;
+            if tv != tvar {
+                return Err(format!(
+                    "'{}' is {} but is assigned {}",
+                    n,
+                    ty_name(&tvar),
+                    ty_name(&tv)
+                ));
+            }
+            infer_m(rest, tenv, mset, ctx)?
+        }
+        Expr::Seq(first, rest) => {
+            let tf = infer_m(first, tenv, mset, ctx)?;
+            if tf != Ty::Unit {
+                return Err(format!(
+                    "the value of '{}' is never used; only the last line of a block may be a value",
+                    fmt_expr(first)
+                ));
+            }
+            infer_m(rest, tenv, mset, ctx)?
+        }
+        Expr::While(w) => {
+            want(&infer(&w.cond, tenv, ctx)?, &Ty::Bool, "a 'while' condition")?;
+            for inv in &w.invariants {
+                want(&infer(&inv.expr, tenv, ctx)?, &Ty::Bool, "a loop invariant")?;
+            }
+            if let Some(d) = &w.decreases {
+                want(&infer(d, tenv, ctx)?, &Ty::Int, "a decreases measure")?;
+            }
+            let tb = infer_m(&w.body, tenv, mset, ctx)?;
+            if tb != Ty::Unit {
+                return Err("a loop body cannot end with a value".into());
+            }
+            Ty::Unit
+        }
         Expr::Int(_) => Ty::Int,
         Expr::Bool(_) => Ty::Bool,
         Expr::Var(n) => match tenv.get(n) {
@@ -294,8 +387,8 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> 
         }
         Expr::If(c, t, el) => {
             want(&infer(c, tenv, ctx)?, &Ty::Bool, "an 'if' condition")?;
-            let tt = infer(t, tenv, ctx)?;
-            let te = infer(el, tenv, ctx)?;
+            let tt = infer_m(t, tenv, mset, ctx)?;
+            let te = infer_m(el, tenv, mset, ctx)?;
             if tt != te {
                 return Err(format!(
                     "the branches of 'if' differ: {} and {}",
@@ -306,7 +399,11 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> 
             tt
         }
         Expr::Let(n, ann, v, rest) => {
+            unused_name(tenv, n)?;
             let tv = infer(v, tenv, ctx)?;
+            if tv == Ty::Unit {
+                return Err(format!("'{}' is given no value", n));
+            }
             if let Some(a) = ann {
                 let ba = ctx.base(a);
                 if ba != tv {
@@ -320,7 +417,7 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> 
             }
             let mut env2 = tenv.clone();
             env2.insert(n.clone(), tv);
-            infer(rest, &env2, ctx)?
+            infer_m(rest, &env2, mset, ctx)?
         }
         Expr::Record(name, inits, _) => {
             let (owner, decl, _) = match ctx.literal_fields(name) {
@@ -422,6 +519,7 @@ fn infer(e: &Expr, tenv: &HashMap<String, Ty>, ctx: &Ctx) -> Result<Ty, String> 
                         for (f, b) in binds {
                             match vs[i].fields.iter().find(|(n, _)| n == f) {
                                 Some((_, t)) => {
+                                    unused_name(tenv, b)?;
                                     env2.insert(b.clone(), ctx.base(t));
                                 }
                                 None => {
@@ -478,6 +576,11 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
     if f.is_spec && !f.effects.is_empty() {
         return Err("a spec function must have no effects".into());
     }
+    if let (true, Some(b)) = (f.is_spec, &f.body) {
+        if has_loop(b) {
+            return Err("a spec function cannot contain a loop".into());
+        }
+    }
     let mut tenv = HashMap::new();
     for (p, t) in &f.params {
         if p == "result" || p == "self" {
@@ -524,6 +627,10 @@ struct Obligation {
     goal: String,
     downgradable: bool,
     marked_checked: bool,
+    /// How many facts had been established when this obligation arose. Only
+    /// those may be used to prove it: a later fact, such as what holds once a
+    /// loop has ended, must not leak back into an earlier obligation.
+    nfacts: usize,
 }
 
 struct Work<'a> {
@@ -546,6 +653,8 @@ struct Sym<'a, 'b> {
     obls: Vec<Obligation>,
     errors: Vec<Diag>,
     termination_reported: bool,
+    /// Declared types of `var`s that carry a refinement to re-check on assignment.
+    var_decl: HashMap<String, Ty>,
 }
 
 const MAX_CONTRACT_DEPTH: usize = 3;
@@ -629,6 +738,7 @@ impl<'a, 'b> Sym<'a, 'b> {
             goal,
             downgradable: kind != "termination",
             marked_checked: false,
+            nfacts: self.facts.len(),
         });
     }
 
@@ -669,10 +779,205 @@ impl<'a, 'b> Sym<'a, 'b> {
         }
     }
 
+    /// Replace each named variable with a fresh unknown of the same type.
+    /// Returns the new environment and what is known about the unknowns.
+    fn havoc(&mut self, env: &Env, names: &[String], depth: usize) -> (Env, Vec<String>) {
+        let mut out = env.clone();
+        let mut known = vec![];
+        for n in names {
+            let ty = match env.get(n) {
+                Some((_, t)) => t.clone(),
+                None => continue,
+            };
+            let h = self.fresh(&ty);
+            if let Some(dty) = self.var_decl.get(n).cloned() {
+                for (_, t) in self.wf(&dty, &h, depth) {
+                    known.push(t);
+                }
+            }
+            out.insert(n.clone(), (h, ty));
+        }
+        (out, known)
+    }
+
     /// Translate an expression to a solver term, collecting obligations.
     /// `pc` is the condition under which this expression is reached.
     /// In `spec` mode (inside contracts) no obligations are raised.
     fn sym(&mut self, e: &Expr, env: &Env, pc: &str, spec: bool, depth: usize) -> String {
+        self.exec(e, env, pc, spec, depth).0
+    }
+
+    /// Like `sym`, but also returns the environment after the expression has
+    /// run, so assignments are seen by whatever follows.
+    fn exec(&mut self, e: &Expr, env: &Env, pc: &str, spec: bool, depth: usize) -> (String, Env) {
+        let ctx = self.ctx;
+        match e {
+            Expr::Unit => ("unit".into(), env.clone()),
+            Expr::Let(n, ann, v, rest) | Expr::VarDecl(n, ann, v, rest) => {
+                let tv = self.sym(v, env, pc, spec, depth);
+                let ty = infer(v, &tenv_of(env), ctx).unwrap_or(Ty::Int);
+                if let (Some(aty), false) = (ann, spec) {
+                    let line = self.cur.line;
+                    for (txt, goal) in self.wf(aty, &tv, depth) {
+                        self.oblige("let_refinement", format!("{}: {}", n, txt), line, pc, goal);
+                    }
+                }
+                if matches!(e, Expr::VarDecl(..)) {
+                    match ann {
+                        Some(a) => {
+                            self.var_decl.insert(n.clone(), a.clone());
+                        }
+                        None => {
+                            self.var_decl.remove(n);
+                        }
+                    }
+                }
+                let mut env2 = env.clone();
+                env2.insert(n.clone(), (tv, ty));
+                self.exec(rest, &env2, pc, spec, depth)
+            }
+            Expr::Assign(n, v, rest, line) => {
+                let tv = self.sym(v, env, pc, spec, depth);
+                let ty = env.get(n).map(|x| x.1.clone()).unwrap_or(Ty::Int);
+                if !spec {
+                    if let Some(dty) = self.var_decl.get(n).cloned() {
+                        for (txt, goal) in self.wf(&dty, &tv, depth) {
+                            self.oblige("let_refinement", format!("{}: {}", n, txt), *line, pc, goal);
+                        }
+                    }
+                }
+                let mut env2 = env.clone();
+                env2.insert(n.clone(), (tv, ty));
+                self.exec(rest, &env2, pc, spec, depth)
+            }
+            Expr::Seq(first, rest) => {
+                let (_, mut env1) = self.exec(first, env, pc, spec, depth);
+                env1.retain(|k, _| env.contains_key(k));
+                self.exec(rest, &env1, pc, spec, depth)
+            }
+            Expr::If(c, t, el) => {
+                let tc = self.sym(c, env, pc, spec, depth);
+                let (tt, envt) = self.exec(t, env, &and2(pc, &tc), spec, depth);
+                let (te, enve) =
+                    self.exec(el, env, &and2(pc, &format!("(not {})", tc)), spec, depth);
+                // Join the two branches: a variable changed in either gets a
+                // fresh name defined by which branch ran.
+                let mut merged = env.clone();
+                let mut keys: Vec<&String> = env.keys().collect();
+                keys.sort();
+                for k in keys {
+                    let (cur_t, ty) = &env[k];
+                    let a = envt.get(k).map(|x| x.0.clone()).unwrap_or_else(|| cur_t.clone());
+                    let b = enve.get(k).map(|x| x.0.clone()).unwrap_or_else(|| cur_t.clone());
+                    if a != b {
+                        let m = self.fresh(ty);
+                        self.facts.push(format!("(= {} (ite {} {} {}))", m, tc, a, b));
+                        merged.insert(k.clone(), (m, ty.clone()));
+                    } else if a != *cur_t {
+                        merged.insert(k.clone(), (a, ty.clone()));
+                    }
+                }
+                let term = if tt == "unit" || te == "unit" {
+                    "unit".to_string()
+                } else {
+                    format!("(ite {} {} {})", tc, tt, te)
+                };
+                (term, merged)
+            }
+            Expr::While(w) => {
+                let mut mods = assigned(&w.body);
+                mods.retain(|n| env.contains_key(n));
+                if spec {
+                    // Loops are not allowed in contracts; stay sound regardless.
+                    let (env2, _) = self.havoc(env, &mods, depth);
+                    return ("unit".into(), env2);
+                }
+                // 1. Every invariant holds when the loop is first reached.
+                for inv in &w.invariants {
+                    let goal = self.sym(&inv.expr, env, pc, true, depth);
+                    self.oblige(
+                        "loop_invariant",
+                        format!("{} (when the loop starts)", inv.text),
+                        inv.line,
+                        pc,
+                        goal,
+                    );
+                }
+                // 2. From any state that satisfies the invariants and the
+                //    condition, one pass of the body re-establishes them.
+                let (env_h, mut known) = self.havoc(env, &mods, depth);
+                for inv in &w.invariants {
+                    known.push(self.sym(&inv.expr, &env_h, "true", true, depth));
+                }
+                let mut parts = vec![pc.to_string()];
+                parts.extend(known);
+                let pc_inv = and_all(&parts);
+                let tc = self.sym(&w.cond, &env_h, &pc_inv, false, depth);
+                let pc_body = and2(&pc_inv, &tc);
+                let (_, mut env_b) = self.exec(&w.body, &env_h, &pc_body, false, depth);
+                env_b.retain(|k, _| env.contains_key(k));
+                for inv in &w.invariants {
+                    let goal = self.sym(&inv.expr, &env_b, &pc_body, true, depth);
+                    self.oblige(
+                        "loop_invariant",
+                        format!("{} (after each pass of the loop)", inv.text),
+                        inv.line,
+                        &pc_body,
+                        goal,
+                    );
+                }
+                match &w.decreases {
+                    Some(m) => {
+                        let before = self.sym(m, &env_h, "true", true, depth);
+                        let after = self.sym(m, &env_b, "true", true, depth);
+                        self.oblige(
+                            "termination",
+                            format!(
+                                "decreases {} gets smaller on each pass of the loop and stays non-negative",
+                                fmt_expr(m)
+                            ),
+                            w.line,
+                            &pc_body,
+                            format!("(and (>= {} 0) (< {} {}))", before, after, before),
+                        );
+                    }
+                    None => {
+                        let cur = self.cur;
+                        if !cur.effects.iter().any(|e| e == "diverge") {
+                            let mut d = Diag::new(
+                                "E0404",
+                                "error",
+                                "termination",
+                                &cur.name,
+                                w.line,
+                                "this loop has no decreases clause".into(),
+                            );
+                            d.suggestions.push(
+                                "add a decreases clause naming a quantity that shrinks on each pass"
+                                    .into(),
+                            );
+                            d.suggestions.push("or declare the diverge effect".into());
+                            self.errors.push(d);
+                        }
+                    }
+                }
+                // 3. After the loop: some state that satisfies the invariants
+                //    and not the condition. Nothing else is known about it.
+                let (env_x, mut after) = self.havoc(env, &mods, depth);
+                for inv in &w.invariants {
+                    after.push(self.sym(&inv.expr, &env_x, "true", true, depth));
+                }
+                let tcx = self.sym(&w.cond, &env_x, "true", true, depth);
+                after.push(format!("(not {})", tcx));
+                self.facts.push(format!("(=> {} {})", pc, and_all(&after)));
+                ("unit".into(), env_x)
+            }
+            _ => (self.sym_value(e, env, pc, spec, depth), env.clone()),
+        }
+    }
+
+    /// The cases of `sym` that cannot change any variable.
+    fn sym_value(&mut self, e: &Expr, env: &Env, pc: &str, spec: bool, depth: usize) -> String {
         let ctx = self.ctx;
         match e {
             Expr::Int(n) => {
@@ -741,25 +1046,14 @@ impl<'a, 'b> Sym<'a, 'b> {
                     }
                 }
             }
-            Expr::If(c, t, el) => {
-                let tc = self.sym(c, env, pc, spec, depth);
-                let tt = self.sym(t, env, &and2(pc, &tc), spec, depth);
-                let te = self.sym(el, env, &and2(pc, &format!("(not {})", tc)), spec, depth);
-                format!("(ite {} {} {})", tc, tt, te)
-            }
-            Expr::Let(n, ann, v, rest) => {
-                let tv = self.sym(v, env, pc, spec, depth);
-                let ty = infer(v, &tenv_of(env), ctx).unwrap_or(Ty::Int);
-                if let (Some(aty), false) = (ann, spec) {
-                    let line = self.cur.line;
-                    for (txt, goal) in self.wf(aty, &tv, depth) {
-                        self.oblige("let_refinement", format!("{}: {}", n, txt), line, pc, goal);
-                    }
-                }
-                let mut env2 = env.clone();
-                env2.insert(n.clone(), (tv, ty));
-                self.sym(rest, &env2, pc, spec, depth)
-            }
+            // Handled by `exec`.
+            Expr::If(..)
+            | Expr::Let(..)
+            | Expr::VarDecl(..)
+            | Expr::Assign(..)
+            | Expr::Seq(..)
+            | Expr::While(_)
+            | Expr::Unit => self.exec(e, env, pc, spec, depth).0,
             Expr::Record(name, inits, line) => {
                 let (owner, decl, is_record) = match ctx.literal_fields(name) {
                     Some(x) => x,
@@ -1009,6 +1303,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
         obls: vec![],
         errors: vec![],
         termination_reported: false,
+        var_decl: HashMap::new(),
     };
     let mut params = vec![];
     for (p, ty) in &f.params {
@@ -1040,6 +1335,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
     renv.insert("result".into(), ("res_".into(), ctx.base(&f.ret)));
     for c in &f.ensures {
         let goal = s.sym(&c.expr, &renv, "true", true, 0);
+        let nfacts = s.facts.len();
         s.obls.push(Obligation {
             kind: "ensures",
             text: c.text.clone(),
@@ -1048,6 +1344,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
             goal,
             downgradable: true,
             marked_checked: c.checked,
+            nfacts,
         });
     }
     diags.append(&mut s.errors);
@@ -1066,11 +1363,15 @@ fn script_for(w: &Work) -> String {
     }
     // First question: can the preconditions be met at all?
     out.push_str("(check-sat)\n");
-    for a in &w.facts {
-        out.push_str(&format!("(assert {})\n", a));
-    }
     let names: Vec<&str> = w.params.iter().map(|(_, n, _)| n.as_str()).collect();
+    // Obligations are in program order, so facts are asserted as they become
+    // available and never before.
+    let mut asserted = 0;
     for o in &w.obls {
+        while asserted < o.nfacts.min(w.facts.len()) {
+            out.push_str(&format!("(assert {})\n", w.facts[asserted]));
+            asserted += 1;
+        }
         out.push_str("(push)\n");
         out.push_str(&format!("(assert (not (=> {} {})))\n", o.pc, o.goal));
         out.push_str("(check-sat)\n");
@@ -1091,6 +1392,7 @@ fn kind_label(kind: &str) -> &'static str {
         "division_by_zero" => "division",
         "let_refinement" => "refinement of a local",
         "field_refinement" => "condition on a constructed value",
+        "loop_invariant" => "loop invariant",
         "termination" => "termination",
         _ => "obligation",
     }
@@ -1115,7 +1417,13 @@ fn suggestions_for(kind: &str, f: &FnDef, level: Level) -> Vec<String> {
             "guard the construction with an 'if' that establishes the condition".to_string(),
             format!("or add the condition to the requires of '{}'", f.name),
         ],
-        "termination" => vec!["choose a decreases measure that shrinks on every recursive call".to_string()],
+        "loop_invariant" => vec![
+            "if the invariant is true but not proven, it may be too weak to prove itself: add what else stays true on every pass".to_string(),
+            "or correct the invariant or the loop body".to_string(),
+        ],
+        "termination" => vec![
+            "choose a decreases measure that shrinks on every pass or recursive call".to_string(),
+        ],
         _ => vec![],
     };
     if level != Level::Checked && kind != "termination" {
@@ -1361,6 +1669,15 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             }
             let mut confirmed: Option<bool> = None;
             let mut run_note = String::new();
+            let mut ran_out = false;
+            if st == "sat" && args.len() == w.params.len() && o.kind == "termination" {
+                // Termination cannot be confirmed by running, but a run that
+                // exhausts the step limit is strong evidence.
+                let mut it = Interp::new(&ctx, 200_000);
+                if let Err(RunErr::Other(msg)) = it.call(&f.name, args.clone(), &f.name) {
+                    ran_out = msg == "step limit reached" || msg == "recursion too deep";
+                }
+            }
             if st == "sat" && args.len() == w.params.len() && o.kind != "termination" {
                 let mut it = Interp::new(&ctx, 200_000);
                 match it.call(&f.name, args, &f.name) {
@@ -1408,7 +1725,11 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 // Most likely the same mistake seen from further downstream.
                 sum.deferred += 1;
             } else {
-                let why = if st == "sat" {
+                let why = if ran_out {
+                    "running it on the inputs below did not finish within the step limit"
+                } else if st == "sat" && o.kind == "termination" {
+                    "the solver found inputs for which the measure may not shrink"
+                } else if st == "sat" {
                     "the solver found a possible counterexample, which could not be confirmed by running it"
                 } else {
                     "the solver gave up within the time limit"
@@ -1430,6 +1751,12 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                     d.message.push_str(&format!(" ({})", run_note));
                 }
                 d.suggestions = suggestions_for(o.kind, f, m.level);
+                if o.kind != "termination" && f.body.as_ref().map(has_loop).unwrap_or(false) {
+                    d.suggestions.insert(
+                        0,
+                        "a loop invariant may say too little: after a loop, only its invariants and the failed condition are known".to_string(),
+                    );
+                }
                 diags.push(d);
                 sum.failed += 1;
             }

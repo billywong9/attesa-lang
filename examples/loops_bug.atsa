@@ -1,0 +1,83 @@
+// Four loop mistakes the checker should reject.
+module loops_bug
+  level: proven
+
+type Natural = Int where self >= 0
+
+// Mistake 1: the loop runs one pass too many.
+pub fn sum_below(n: Natural) -> Natural
+  intent:  "Add the whole numbers from 0 up to, but not including, n."
+  effects: none
+  ensures: 2 * result == n * (n - 1)
+  examples:
+    sum_below(0) == 0
+{
+  var total = 0
+  var i = 0
+  while i <= n
+    invariant: 0 <= i and i <= n + 1
+    invariant: 2 * total == i * (i - 1)
+    decreases: n + 1 - i
+  {
+    total = total + i
+    i = i + 1
+  }
+  total
+}
+
+// Mistake 2: the code is right, but the invariant says too little to prove it.
+pub fn multiply(a: Natural, b: Int) -> Int
+  intent:  "Multiply by repeated addition."
+  effects: none
+  ensures: result == a * b
+  examples:
+    multiply(4, 6) == 24
+{
+  var product = 0
+  var done = 0
+  while done < a
+    invariant: 0 <= done and done <= a
+    decreases: a - done
+  {
+    product = product + b
+    done = done + 1
+  }
+  product
+}
+
+// Mistake 3: the counter is never advanced, so the loop cannot end.
+pub fn count_up(n: Natural) -> Natural
+  intent:  "Count from zero to n."
+  effects: none
+  examples:
+    count_up(0) == 0
+{
+  var i = 0
+  var steps: Natural = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    steps = steps + 1
+  }
+  steps
+}
+
+// Mistake 4: the stated invariant is simply false after the first pass.
+pub fn halve(n: Natural) -> Natural
+  intent:  "Count how many times 2 can be subtracted from n."
+  effects: none
+  examples:
+    halve(0) == 0
+{
+  var left = n
+  var count: Natural = 0
+  while left >= 2
+    invariant: left == n
+    decreases: left
+  {
+    left = left - 2
+    count = count + 1
+  }
+  count
+}

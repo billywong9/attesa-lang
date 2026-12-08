@@ -5,6 +5,8 @@ pub enum Ty {
     Int,
     Bool,
     Named(String),
+    /// The type of a statement: a loop, an assignment, an `if` with no value.
+    Unit,
 }
 
 pub fn ty_name(t: &Ty) -> String {
@@ -12,6 +14,7 @@ pub fn ty_name(t: &Ty) -> String {
         Ty::Int => "Int".into(),
         Ty::Bool => "Bool".into(),
         Ty::Named(n) => n.clone(),
+        Ty::Unit => "no value".into(),
     }
 }
 
@@ -59,6 +62,88 @@ pub enum Expr {
     With(Box<Expr>, Vec<(String, Expr)>, usize),
     /// `match value { Pattern => result, ... }`
     Match(Box<Expr>, Vec<Arm>),
+    /// `var name (: Ty)? = value` followed by the rest of the block.
+    VarDecl(String, Option<Ty>, Box<Expr>, Box<Expr>),
+    /// `name = value` followed by the rest of the block; the last field is the line.
+    Assign(String, Box<Expr>, Box<Expr>, usize),
+    /// A statement followed by the rest of the block.
+    Seq(Box<Expr>, Box<Expr>),
+    While(Box<WhileLoop>),
+    /// The end of a block that produces no value.
+    Unit,
+}
+
+#[derive(Debug, Clone)]
+pub struct WhileLoop {
+    pub cond: Expr,
+    pub invariants: Vec<Clause>,
+    pub decreases: Option<Expr>,
+    pub body: Expr,
+    pub line: usize,
+}
+
+/// Call `f` on an expression and everything nested inside it.
+pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    match e {
+        Expr::Int(_) | Expr::Bool(_) | Expr::Var(_) | Expr::Unit => {}
+        Expr::Unary(_, a) | Expr::Field(a, _) => walk(a, f),
+        Expr::Binary(_, a, b) | Expr::Seq(a, b) => {
+            walk(a, f);
+            walk(b, f);
+        }
+        Expr::Call(_, args, _) => args.iter().for_each(|a| walk(a, f)),
+        Expr::If(c, t, el) => {
+            walk(c, f);
+            walk(t, f);
+            walk(el, f);
+        }
+        Expr::Let(_, _, v, rest) | Expr::VarDecl(_, _, v, rest) | Expr::Assign(_, v, rest, _) => {
+            walk(v, f);
+            walk(rest, f);
+        }
+        Expr::Record(_, inits, _) => inits.iter().for_each(|(_, e)| walk(e, f)),
+        Expr::With(a, ups, _) => {
+            walk(a, f);
+            ups.iter().for_each(|(_, e)| walk(e, f));
+        }
+        Expr::Match(s, arms) => {
+            walk(s, f);
+            arms.iter().for_each(|arm| walk(&arm.body, f));
+        }
+        Expr::While(w) => {
+            walk(&w.cond, f);
+            w.invariants.iter().for_each(|c| walk(&c.expr, f));
+            if let Some(d) = &w.decreases {
+                walk(d, f);
+            }
+            walk(&w.body, f);
+        }
+    }
+}
+
+/// Names assigned anywhere inside an expression.
+pub fn assigned(e: &Expr) -> Vec<String> {
+    let mut out = vec![];
+    walk(e, &mut |x| {
+        if let Expr::Assign(n, _, _, _) = x {
+            if !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+    });
+    out.sort();
+    out
+}
+
+pub fn has_loop(e: &Expr) -> bool {
+    let mut found = false;
+    walk(e, &mut |x| {
+        if matches!(x, Expr::While(_)) {
+            found = true;
+        }
+    });
+    found
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +284,11 @@ pub fn fmt_expr(e: &Expr) -> String {
                 .collect();
             format!("match {} {{ {} }}", fmt_expr(s), a.join(", "))
         }
+        Expr::VarDecl(n, _, v, rest) => format!("var {} = {} {}", n, fmt_expr(v), fmt_expr(rest)),
+        Expr::Assign(n, v, rest, _) => format!("{} = {} {}", n, fmt_expr(v), fmt_expr(rest)),
+        Expr::Seq(a, b) => format!("{} {}", fmt_expr(a), fmt_expr(b)),
+        Expr::While(w) => format!("while {} {{ ... }}", fmt_expr(&w.cond)),
+        Expr::Unit => String::new(),
     }
 }
 

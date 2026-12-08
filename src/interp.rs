@@ -13,6 +13,8 @@ pub enum Val {
     Record(String, Vec<(String, Val)>),
     /// Variant name and its fields in declaration order.
     Variant(String, Vec<(String, Val)>),
+    /// What a statement produces.
+    Unit,
 }
 
 pub fn val_text(v: &Val) -> String {
@@ -23,6 +25,7 @@ pub fn val_text(v: &Val) -> String {
     match v {
         Val::Int(n) => n.to_string(),
         Val::Bool(b) => b.to_string(),
+        Val::Unit => "()".into(),
         Val::Record(n, fs) => format!("{} {{ {} }}", n, fields(fs)),
         Val::Variant(n, fs) => {
             if fs.is_empty() {
@@ -47,13 +50,15 @@ pub struct Interp<'a, 'b> {
     pub ctx: &'b Ctx<'a>,
     pub fuel: u64,
     depth: usize,
+    /// Declared types of refined `var`s, keyed by (function, name).
+    var_decl: HashMap<(String, String), Ty>,
 }
 
 type Env = HashMap<String, Val>;
 
 impl<'a, 'b> Interp<'a, 'b> {
     pub fn new(ctx: &'b Ctx<'a>, fuel: u64) -> Self {
-        Interp { ctx, fuel, depth: 0 }
+        Interp { ctx, fuel, depth: 0, var_decl: HashMap::new() }
     }
 
     fn holds(&mut self, pred: &Expr, v: &Val, cur: &str) -> Result<bool, RunErr> {
@@ -239,6 +244,96 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     pub fn eval(&mut self, e: &Expr, env: &Env, cur: &str) -> Result<Val, RunErr> {
+        Ok(self.exec(e, env.clone(), cur)?.0)
+    }
+
+    fn refined(&mut self, ty: &Ty, n: &str, val: &Val, cur: &str) -> Result<(), RunErr> {
+        if let Some(txt) = self.broken(ty, val, cur)? {
+            return Err(RunErr::Violation {
+                kind: "let_refinement",
+                func: cur.to_string(),
+                msg: format!("{} = {}: {}", n, val_text(val), txt),
+            });
+        }
+        Ok(())
+    }
+
+    /// Run an expression and return its value with the environment afterwards,
+    /// so assignments are seen by whatever follows.
+    fn exec(&mut self, e: &Expr, mut env: Env, cur: &str) -> Result<(Val, Env), RunErr> {
+        match e {
+            Expr::Unit => Ok((Val::Unit, env)),
+            Expr::Let(n, ann, v, rest) | Expr::VarDecl(n, ann, v, rest) => {
+                let val = self.eval(v, &env, cur)?;
+                if let Some(ty) = ann {
+                    self.refined(ty, n, &val, cur)?;
+                }
+                if matches!(e, Expr::VarDecl(..)) {
+                    let key = (cur.to_string(), n.clone());
+                    match ann {
+                        Some(a) => {
+                            self.var_decl.insert(key, a.clone());
+                        }
+                        None => {
+                            self.var_decl.remove(&key);
+                        }
+                    }
+                }
+                env.insert(n.clone(), val);
+                self.exec(rest, env, cur)
+            }
+            Expr::Assign(n, v, rest, _) => {
+                let val = self.eval(v, &env, cur)?;
+                if let Some(ty) = self.var_decl.get(&(cur.to_string(), n.clone())).cloned() {
+                    self.refined(&ty, n, &val, cur)?;
+                }
+                env.insert(n.clone(), val);
+                self.exec(rest, env, cur)
+            }
+            Expr::Seq(first, rest) => {
+                let keys: Vec<String> = env.keys().cloned().collect();
+                let (_, mut env1) = self.exec(first, env, cur)?;
+                env1.retain(|k, _| keys.contains(k));
+                self.exec(rest, env1, cur)
+            }
+            Expr::If(c, t, el) => {
+                if self.boolean(c, &env, cur)? {
+                    self.exec(t, env, cur)
+                } else {
+                    self.exec(el, env, cur)
+                }
+            }
+            Expr::While(w) => {
+                loop {
+                    for inv in &w.invariants {
+                        if self.eval(&inv.expr, &env, cur)? != Val::Bool(true) {
+                            return Err(RunErr::Violation {
+                                kind: "loop_invariant",
+                                func: cur.to_string(),
+                                msg: format!("the loop invariant {} became false", inv.text),
+                            });
+                        }
+                    }
+                    if !self.boolean(&w.cond, &env, cur)? {
+                        break;
+                    }
+                    if self.fuel == 0 {
+                        return Err(RunErr::Other("step limit reached".into()));
+                    }
+                    self.fuel -= 1;
+                    let keys: Vec<String> = env.keys().cloned().collect();
+                    let (_, mut env2) = self.exec(&w.body, env, cur)?;
+                    env2.retain(|k, _| keys.contains(k));
+                    env = env2;
+                }
+                Ok((Val::Unit, env))
+            }
+            _ => Ok((self.value(e, &env, cur)?, env)),
+        }
+    }
+
+    /// The cases that cannot change any variable.
+    fn value(&mut self, e: &Expr, env: &Env, cur: &str) -> Result<Val, RunErr> {
         let overflow = || RunErr::Other("integer too large for the interpreter".to_string());
         let ctx = self.ctx;
         Ok(match e {
@@ -303,28 +398,14 @@ impl<'a, 'b> Interp<'a, 'b> {
                 }
                 self.call(name, vals, cur)?
             }
-            Expr::If(c, t, el) => {
-                if self.boolean(c, env, cur)? {
-                    self.eval(t, env, cur)?
-                } else {
-                    self.eval(el, env, cur)?
-                }
-            }
-            Expr::Let(n, ann, v, rest) => {
-                let val = self.eval(v, env, cur)?;
-                if let Some(ty) = ann {
-                    if let Some(txt) = self.broken(ty, &val, cur)? {
-                        return Err(RunErr::Violation {
-                            kind: "let_refinement",
-                            func: cur.to_string(),
-                            msg: format!("{} = {}: {}", n, val_text(&val), txt),
-                        });
-                    }
-                }
-                let mut env2 = env.clone();
-                env2.insert(n.clone(), val);
-                self.eval(rest, &env2, cur)?
-            }
+            // Handled by `exec`.
+            Expr::If(..)
+            | Expr::Let(..)
+            | Expr::VarDecl(..)
+            | Expr::Assign(..)
+            | Expr::Seq(..)
+            | Expr::While(_)
+            | Expr::Unit => self.exec(e, env.clone(), cur)?.0,
             Expr::Record(name, inits, _) => {
                 let (owner, decl, is_record) = match ctx.literal_fields(name) {
                     Some(x) => x,

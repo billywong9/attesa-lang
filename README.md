@@ -4,7 +4,7 @@ Attesa is a programming language for software that is written mostly by AI and
 reviewed by people. Every function states its contract, its effects and its
 resource use, and the compiler proves the body against them.
 
-This repository holds the **prototype checker**, version 0.2. It covers a small
+This repository holds the **prototype checker**, version 0.3. It covers a small
 subset of the language and exists to test two claims the design depends on:
 
 1. A useful share of contracts can be proven automatically.
@@ -40,14 +40,15 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
     suggestion: or add a requires clause that excludes the failing inputs
 ```
 
-## Language subset in 0.2
+## Language subset in 0.3
 
 | Area | Supported |
 | --- | --- |
 | Types | `Int` (unbounded), `Bool`, refinement types (`type Money = Int where self >= 0`) |
 | Records | `type Account = { id: Int, balance: Money }`, field access, `with` updates, an optional `where` condition on the whole record |
 | Sum types | `type E = \| A \| B { x: Int }`, with exhaustive `match` |
-| Functions | Parameters, a return type, an expression body with `let`, `if`/`else` and `match` |
+| Functions | Parameters, a return type, a body of statements ending in a value |
+| Statements | `let`, `var`, assignment, `if` with or without `else`, `while` with `invariant` and `decreases` |
 | Contracts | `intent`, `effects`, `requires`, `ensures`, `ensures(checked)`, `decreases`, `examples` |
 | Spec functions | `spec fn`: callable only from contracts, and transparent to the prover |
 | Recursion | Self-recursion, with termination proven from `decreases` |
@@ -57,7 +58,35 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
 Obligations the checker raises: postconditions, return-type refinements,
 preconditions at call sites, refinements on record and variant fields when a
 value is built or updated, record conditions, refinements on annotated `let`
-bindings, division by zero, and termination.
+and `var` bindings, loop invariants (on entry and after each pass), division by
+zero, and termination of recursion and loops.
+
+### Loops
+
+```
+var total = 0
+var i = 0
+while i < n
+  invariant: 0 <= i and i <= n
+  invariant: 2 * total == i * (i - 1)
+  decreases: n - i
+{
+  total = total + i
+  i = i + 1
+}
+```
+
+A loop is checked without unrolling it. The checker proves each invariant holds
+when the loop starts and is preserved by one pass from any state that satisfies
+it. After the loop, the only things known about the changed variables are the
+invariants and that the condition is false. An invariant that is true but says
+too little therefore leads to "not proven", not to a counterexample.
+
+Three rules keep mutation local and easy to follow:
+
+- Only a `var` can be assigned, never a parameter or a `let`.
+- An expression used for its value cannot assign a variable declared outside it.
+- A name cannot be reused while it is in scope.
 
 An ordinary function is opaque to its callers: they may rely on its contract
 and nothing else, so its body can change without breaking them. A `spec fn` is
@@ -70,7 +99,7 @@ specification. It uses a module-specific `TransferResult` type in place of
 ### Strictness levels
 
 - `strict` and `proven`: an unproven obligation fails the build. The two levels
-  behave the same in 0.2, because there is no proof language yet.
+  behave the same in 0.3, because there is no proof language yet.
 - `checked`: an unproven obligation is kept as a runtime check, and the function
   must declare the `abort` effect. A contract with a confirmed counterexample is
   rejected at every level.
@@ -84,27 +113,29 @@ unambiguous:
   the name before them.
 - A function body's `{` starts a new line.
 
-## Not in 0.2
+## Not in 0.3
 
 Generic types (so no `Option<T>`, `Result<T, E>` or collections); recursive
-types; text; loops and local mutation; ownership, regions and the `allocates`
+types; text; `for` loops; assignment to a single field; ownership, regions and the `allocates`
 clause; traits; concurrency; effect handlers; supplied proofs; the code store;
 compilation to native code. `eval` is the only way to run a program.
 
 ## Measurements so far
 
-From `scripts/bench.sh` on the eight example modules (15 runs each, one machine):
+From `scripts/bench.sh` on the ten example modules (15 runs each, one machine):
 
 | Module | Obligations | Proven | Runtime-checked | Failed | Median check time |
 | --- | --- | --- | --- | --- | --- |
-| `bank` | 17 | 17 | 0 | 0 | 9 ms |
-| `math` | 27 | 27 | 0 | 0 | 16 ms |
-| `transfer` | 18 | 18 | 0 | 0 | 14 ms |
+| `bank` | 17 | 17 | 0 | 0 | 14 ms |
+| `math` | 27 | 27 | 0 | 0 | 19 ms |
+| `transfer` | 18 | 18 | 0 | 0 | 16 ms |
 | `shapes` | 10 | 10 | 0 | 0 | 14 ms |
-| `effects` | 1 | 1 | 0 | 0 | 8 ms |
-| `bank_bug` (two planted bugs) | 6 | 4 | 0 | 2 | 8 ms |
-| `shapes_bug` (three planted bugs) | 6 | 3 | 0 | 3 | 13 ms |
-| `checked` | 9 | 8 | 1 | 0 | 2,015 ms |
+| `loops` | 45 | 45 | 0 | 0 | 19 ms |
+| `effects` | 1 | 1 | 0 | 0 | 9 ms |
+| `bank_bug` (two planted bugs) | 6 | 4 | 0 | 2 | 13 ms |
+| `shapes_bug` (three planted bugs) | 6 | 3 | 0 | 3 | 15 ms |
+| `loops_bug` (four planted bugs) | 23 | 19 | 0 | 4 | 425 ms |
+| `checked` | 9 | 8 | 1 | 0 | 2,017 ms |
 
 What these numbers do and do not show:
 
@@ -116,6 +147,8 @@ What these numbers do and do not show:
 - One obligation the solver cannot decide costs the full timeout, 2 seconds by
   default. This is the main threat to the 100 ms target, and it is why cached
   proof certificates matter.
+- `loops_bug` is slow because one of its bugs is a loop that never ends. The
+  checker runs it to a step limit to gather evidence, which takes about 400 ms.
 - When a function has a confirmed failure, later unproven obligations in the
   same function are deferred and left out of the counts, because they are
   usually the same mistake seen again downstream.
@@ -143,14 +176,12 @@ The checker has no Rust dependencies outside the standard library.
 | `src/smt.rs` | Running the solver and reading its answers |
 | `src/interp.rs` | Interpreter for examples and counterexample replay |
 | `src/main.rs` | Command line and output formats |
-| `examples/` | Example modules, including three that are meant to fail |
+| `examples/` | Example modules, including four that are meant to fail |
 | `tests/` | End-to-end tests over the examples |
 
 ## Next steps
 
-1. Loops with invariants, and local mutation. This is where automatic proof
-   usually gets hard.
-2. Generic types, so `Option`, `Result` and collections can be written.
-3. A task set for AI models: given the specification and this checker, how often
+1. Generic types, so `Option`, `Result` and collections can be written.
+2. A task set for AI models: given the specification and this checker, how often
    do they produce verified programs?
-4. Incremental checking with cached results per definition.
+3. Incremental checking with cached results per definition.
