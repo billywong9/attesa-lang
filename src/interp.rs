@@ -5,7 +5,7 @@ use crate::ast::*;
 use crate::ctx::Ctx;
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Val {
     Int(i128),
     Bool(bool),
@@ -17,6 +17,27 @@ pub enum Val {
     Unit,
     Float(f64),
     Array(Vec<Val>),
+}
+
+/// `==` as the language defines it. Two floats are equal when they are the
+/// same value: 0.0 and -0.0 differ, and NaN equals NaN. This is the equality
+/// the prover reasons with; the IEEE comparison is the built-in `ieee_eq`.
+impl PartialEq for Val {
+    fn eq(&self, other: &Val) -> bool {
+        match (self, other) {
+            (Val::Int(a), Val::Int(b)) => a == b,
+            (Val::Bool(a), Val::Bool(b)) => a == b,
+            (Val::Unit, Val::Unit) => true,
+            (Val::Float(a), Val::Float(b)) => {
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            }
+            (Val::Array(a), Val::Array(b)) => a == b,
+            (Val::Record(n, a), Val::Record(m, b)) | (Val::Variant(n, a), Val::Variant(m, b)) => {
+                n == m && a == b
+            }
+            _ => false,
+        }
+    }
 }
 
 pub fn val_text(v: &Val) -> String {
@@ -608,6 +629,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             Expr::Call(name, args, _) if name == "float" && args.len() == 1 => {
                 Val::Float(self.int(&args[0], env, cur)? as f64)
+            }
+            Expr::Call(name, args, _) if name == "ieee_eq" && args.len() == 2 => {
+                match (self.eval(&args[0], env, cur)?, self.eval(&args[1], env, cur)?) {
+                    (Val::Float(x), Val::Float(y)) => Val::Bool(x == y),
+                    _ => return Err(RunErr::Other("'ieee_eq' needs two F64 values".into())),
+                }
             }
             Expr::Call(name, args, _) if name == "len" && args.len() == 1 => {
                 match self.eval(&args[0], env, cur)? {

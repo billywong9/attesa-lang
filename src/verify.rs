@@ -161,6 +161,12 @@ fn sort(ctx: &Ctx, t: &Ty) -> String {
 /// The opaque model of floating-point numbers: a sort and uninterpreted
 /// operations. The prover can show shapes and bounds for code that uses
 /// floats, and nothing about the numbers themselves.
+///
+/// `==` on floats means "the same value" and is the solver's own equality.
+/// That is sound because every operation gives the same result for the same
+/// inputs. It is why 0.0 and -0.0 must count as different (1.0 / x tells
+/// them apart) while every NaN may count as one value (nothing does). The
+/// IEEE comparison, under which NaN is unequal to itself, is `f_eq`.
 const FLOAT_PRELUDE: &str = "(declare-sort F64 0)
 (declare-fun f_add (F64 F64) F64)
 (declare-fun f_sub (F64 F64) F64)
@@ -189,8 +195,8 @@ fn float_lit(ctx: &Ctx, x: f64) -> String {
 /// True when `==` on this type is plain solver equality.
 fn plain(ctx: &Ctx, t: &Ty) -> bool {
     match ctx.base(t) {
-        Ty::Int | Ty::Bool => true,
-        Ty::Float | Ty::Array(..) | Ty::Unit | Ty::App(..) | Ty::Inst(..) => false,
+        Ty::Int | Ty::Bool | Ty::Float => true,
+        Ty::Array(..) | Ty::Unit | Ty::App(..) | Ty::Inst(..) => false,
         Ty::Named(n) => match ctx.types.get(&n).map(|td| &td.kind) {
             Some(TypeKind::Record(fs)) => fs.iter().all(|(_, t)| plain(ctx, t)),
             Some(TypeKind::Sum(vs)) => {
@@ -785,6 +791,14 @@ fn infer_m(
                 }
             }
         }
+        Expr::Call(name, args, _) if name == "ieee_eq" => {
+            if args.len() != 2 {
+                return Err("'ieee_eq' takes two arguments".into());
+            }
+            want(&infer(&args[0], tenv, ctx)?, &Ty::Float, "the first argument of 'ieee_eq'")?;
+            want(&infer(&args[1], tenv, ctx)?, &Ty::Float, "the second argument of 'ieee_eq'")?;
+            Ty::Bool
+        }
         Expr::Call(name, args, _) if name == "float" => {
             if args.len() != 1 {
                 return Err("'float' takes one argument".into());
@@ -1181,7 +1195,7 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
         let mut bad: Option<String> = None;
         walk(b, &mut |x| {
             if let Expr::Call(n, _, _) = x {
-                let builtin = n == "len" || n == "fill" || n == "float";
+                let builtin = n == "len" || n == "fill" || n == "float" || n == "ieee_eq";
                 let generic_spec = ctx
                     .gen
                     .and_then(|g| g.fns.get(n))
@@ -1201,7 +1215,7 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
             ));
         }
     }
-    if f.name == "len" || f.name == "fill" || f.name == "float" {
+    if f.name == "len" || f.name == "fill" || f.name == "float" || f.name == "ieee_eq" {
         return Err(format!("'{}' is a built-in function and cannot be redefined", f.name));
     }
     let mut tenv = HashMap::new();
@@ -1359,7 +1373,6 @@ impl<'a, 'b> Sym<'a, 'b> {
     /// A solver term saying two values of a type are equal, as `==` means it.
     fn eq_term(&mut self, ty: &Ty, a: &str, b: &str) -> String {
         match self.ctx.base(ty) {
-            Ty::Float => format!("(f_eq {} {})", a, b),
             Ty::Array(e, _) => {
                 let s = self.asort(&e);
                 self.qcount += 1;
@@ -1999,7 +2012,10 @@ impl<'a, 'b> Sym<'a, 'b> {
             Expr::Var(n) => match env.get(n) {
                 Some((t, _)) => t.clone(),
                 None => {
-                    if ctx.variants.contains_key(n) {
+                    if let Some((td, _)) = ctx.variants.get(n) {
+                        // Make sure the type is declared to the solver even
+                        // if no variable of it exists.
+                        sort(ctx, &Ty::Named(td.name.clone()));
                         format!("c_{}", n)
                     } else {
                         "0".into()
@@ -2046,8 +2062,8 @@ impl<'a, 'b> Sym<'a, 'b> {
                         BinOp::Le => format!("(f_le {} {})", ta, tb),
                         BinOp::Gt => format!("(f_lt {} {})", tb, ta),
                         BinOp::Ge => format!("(f_le {} {})", tb, ta),
-                        BinOp::Eq => format!("(f_eq {} {})", ta, tb),
-                        BinOp::Ne => format!("(not (f_eq {} {}))", ta, tb),
+                        BinOp::Eq => format!("(= {} {})", ta, tb),
+                        BinOp::Ne => format!("(not (= {} {}))", ta, tb),
                         _ => "0".into(),
                     };
                 }
@@ -2117,6 +2133,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                     .iter()
                     .map(|(f, _)| terms.get(f).cloned().unwrap_or_else(|| "0".into()))
                     .collect();
+                sort(ctx, &Ty::Named(owner.name.clone()));
                 let head = if is_record { format!("mk_{}", name) } else { format!("c_{}", name) };
                 let whole = if args.is_empty() { head } else { format!("({} {})", head, args.join(" ")) };
                 if !spec {
@@ -2201,6 +2218,11 @@ impl<'a, 'b> Sym<'a, 'b> {
             }
             Expr::Call(name, args, _) if name == "float" && args.len() == 1 => {
                 format!("(f_of_int {})", self.sym(&args[0], env, pc, spec, depth))
+            }
+            Expr::Call(name, args, _) if name == "ieee_eq" && args.len() == 2 => {
+                let a = self.sym(&args[0], env, pc, spec, depth);
+                let b = self.sym(&args[1], env, pc, spec, depth);
+                format!("(f_eq {} {})", a, b)
             }
             Expr::Call(name, args, _) if name == "len" && args.len() == 1 => {
                 let t = self.sym(&args[0], env, pc, spec, depth);
@@ -2735,7 +2757,9 @@ fn clauses_can_be_undefined(f: &FnDef) -> bool {
         let mut hit = false;
         walk(e, &mut |x| match x {
             Expr::Index(..) => hit = true,
-            Expr::Call(name, ..) if name != "len" && name != "float" => hit = true,
+            Expr::Call(name, ..) if name != "len" && name != "float" && name != "ieee_eq" => {
+                hit = true
+            }
             Expr::Binary(BinOp::Div, ..) | Expr::Binary(BinOp::Mod, ..) => hit = true,
             _ => {}
         });

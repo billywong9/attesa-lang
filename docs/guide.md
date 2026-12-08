@@ -205,7 +205,6 @@ pub fn first<T, n: Size>(a: Array<T, n>) -> Option<T>
   it and compare it with `==`. Arithmetic on a `T` is a type error.
 - The checker makes one copy of a generic function for each type it is used
   at and verifies each copy. Its report names them: `unwrap_or<Int>`.
-- A contract that uses `==` on a `T` cannot be proven when `T` is `F64`.
 - Lengths are not tracked inside a type argument: `Option<Array<Int, 3>>` is
   the same type as `Option<Array<Int>>`.
 
@@ -301,8 +300,9 @@ Operators, from loosest to tightest:
 | `*` `/` `%` | On `Int`, `/` rounds down for a positive divisor and `%` is never negative. The divisor must be proven non-zero. |
 | unary `-` | |
 
-There is no `&&`, `||` or `!`. Built-in functions are `len`, `fill` and
-`float` (which converts an `Int` to an `F64`).
+There is no `&&`, `||` or `!`. Built-in functions are `len`, `fill`,
+`float` (which converts an `Int` to an `F64`) and `ieee_eq` (see
+"Floating-point numbers" in section 8).
 
 ### `forall` and `exists`
 
@@ -342,7 +342,7 @@ exists i in 0..n: a[i] == wanted
   record literal in parentheses.**
 - `Int` and `F64` cannot be mixed. Use `float(i)`.
 - `==` works on numbers, booleans, records, arrays and sum types. The one
-  exception is a sum type that holds floats or arrays.
+  exception is a sum type that holds arrays.
 
 ## 6. What the checker proves, and how to help it
 
@@ -528,9 +528,15 @@ to say that `out` still has length `n` or that its elements are still
 
 ### Floating-point numbers
 
-The checker knows nothing about the value of an `F64`. It proves lengths,
-indices and effects for code that uses floats, and cannot prove any claim
-about a float result.
+The checker knows nothing about the result of float arithmetic. It proves
+lengths, indices and effects for code that uses floats, and cannot prove a
+claim such as `result == x * 2.0` or `result >= 0.0`.
+
+`==` on floats means "the same value". It differs from the usual float
+comparison in two cases: NaN equals NaN, and `0.0` does not equal `-0.0`. So
+the checker can prove that a float is passed on unchanged (`result == x`,
+`out[i] == a[i]`), which is often all a contract needs. The usual comparison
+is the built-in `ieee_eq(a, b)`, about which nothing can be proven.
 
 ### Arithmetic limits
 

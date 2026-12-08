@@ -198,10 +198,8 @@ Three consequences of expanding by copy:
 
 - A generic body is also type-checked once with `T` unknown, so `x + 1` on a
   `T` is rejected even if the function is only ever used at `Int`.
-- A contract is proven separately at each type. One that compares values with
-  `==` proves at `Int` and does not prove at `F64`, where the prover knows
-  nothing about values. Using such a function at `F64` fails the check at
-  the `proven` level.
+- A contract is proven separately at each type, so a copy can fail at one
+  type and pass at another.
 - A generic function that nothing uses is verified with `Int` standing for
   each type parameter.
 
@@ -211,9 +209,23 @@ Lengths are not tracked inside a type argument: `Option<Array<Int, 3>>` is
 ### Floating-point numbers
 
 `F64` values are opaque to the prover. It proves shapes, bounds and effects for
-code that uses floats, and nothing about the numbers themselves, not even that
-a value equals itself (which is false for NaN). Float contracts therefore need
-the `checked` level. `Int` and `F64` cannot be mixed in arithmetic.
+code that uses floats, and nothing about the results of float arithmetic.
+Contracts about those results need the `checked` level. `Int` and `F64` cannot
+be mixed in arithmetic.
+
+`==` on floats means "the same value", not the IEEE comparison:
+
+| | `a == b` | `ieee_eq(a, b)` |
+| --- | --- | --- |
+| NaN and NaN | true | false |
+| `0.0` and `-0.0` | false | true |
+| anything else | the same as IEEE | IEEE |
+
+This makes `==` reflexive, so the prover can show that a float was passed on,
+stored or returned unchanged, and generic code proves at `F64` as it does at
+`Int`. It is also what keeps the prover honest: it reasons that equal inputs
+give equal results, which is false for the IEEE comparison (`1.0 / 0.0` and
+`1.0 / -0.0` differ). `<` and `<=` are the IEEE comparisons.
 
 ### When the solver cannot decide
 
@@ -374,8 +386,6 @@ The checker has no Rust dependencies outside the standard library.
    `eval/RESULTS-hard.md`.
 2. A proof obligation for every array read inside a contract, replacing the
    testing that E0407 relies on today.
-3. A decision on `==` for `F64`, which currently stops generic contracts from
-   proving at float types.
-4. Calling existing numerical libraries through trusted interop, with shapes
+3. Calling existing numerical libraries through trusted interop, with shapes
    proven at the boundary.
-5. Incremental checking with cached results per definition.
+4. Incremental checking with cached results per definition.

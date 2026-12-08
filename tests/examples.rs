@@ -299,14 +299,63 @@ fn sizes_are_compared_as_numbers_not_as_text() {
 
 #[test]
 fn floats_are_opaque_to_the_prover() {
-    // Nothing about a float's value is provable, not even that it equals
-    // itself, which is false for NaN.
+    // Nothing about the result of float arithmetic is provable. This claim
+    // is in fact false: -0.0 + 0.0 is 0.0, which is a different value.
     let (ok, json) = check_text(
         "floatopaque",
-        "fn same(x: F64) -> F64\n  effects: none\n  ensures: result == x\n{\n  x\n}\n",
+        "fn same(x: F64) -> F64\n  effects: none\n  ensures: result == x\n{\n  x + 0.0\n}\n",
     );
     assert!(!ok);
     assert!(json.contains("\"kind\": \"not_proven\""), "{}", json);
+}
+
+#[test]
+fn float_equality_means_the_same_value() {
+    // `==` is reflexive on floats, so a value can be shown to be passed on
+    // unchanged, including through a generic function and inside a sum type.
+    let src = "module t\ntype Option<T> =\n  | Some { value: T }\n  | None\nfn keep<T>(x: T) -> T\n  ensures: result == x\n{\n  x\n}\npub fn same(x: F64) -> F64\n  intent: \"The number unchanged.\"\n  effects: none\n  ensures: result == x\n  ensures: Some { value: result } == Some { value: x }\n  examples:\n    same(1.5) == 1.5\n    same(0.0 / 0.0) == 0.0 / 0.0\n{\n  keep(x)\n}\n";
+    let (ok, json) = check_text("floatsame", src);
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"name\": \"keep<F64>\""), "{}", json);
+    assert!(!json.contains("\"status\": \"not_proven\""), "{}", json);
+    // The IEEE comparison is separate and stays unprovable: it is false
+    // when x is NaN.
+    let (ok, json) = check_text(
+        "floatieee",
+        "fn refl(x: F64) -> Bool\n  effects: none\n  ensures: result\n{\n  ieee_eq(x, x)\n}\n",
+    );
+    assert!(!ok, "{}", json);
+    // Zero and minus zero are different values, because 1.0 / x tells them
+    // apart; a prover that merged them would prove false things.
+    let (ok, json) = check_text(
+        "floatzero",
+        "fn f(x: F64, y: F64) -> Bool\n  effects: none\n  requires: ieee_eq(x, y)\n  ensures: result\n{\n  1.0 / x == 1.0 / y\n}\n",
+    );
+    assert!(!ok, "{}", json);
+}
+
+#[test]
+fn float_equality_at_runtime_matches_the_prover() {
+    std::fs::write(
+        std::env::temp_dir().join("attesa_floatrun.atsa"),
+        "module floatrun\nfn zero() -> F64\n{\n  0.0\n}\n",
+    )
+    .unwrap();
+    let run = |expr: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_attesa"))
+            .arg("eval")
+            .arg(std::env::temp_dir().join("attesa_floatrun.atsa"))
+            .arg(expr)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!(run("zero() / zero() == zero() / zero()"), "true");
+    assert_eq!(run("ieee_eq(zero() / zero(), zero() / zero())"), "false");
+    assert_eq!(run("zero() == -zero()"), "false");
+    assert_eq!(run("ieee_eq(zero(), -zero())"), "true");
+    assert_eq!(run("1.0 / zero() == 1.0 / -zero()"), "false");
+    assert_eq!(run("[1.5, zero()] == [1.5, 0.0]"), "true");
 }
 
 #[test]
