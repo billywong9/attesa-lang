@@ -15,6 +15,8 @@ pub enum Val {
     Variant(String, Vec<(String, Val)>),
     /// What a statement produces.
     Unit,
+    Float(f64),
+    Array(Vec<Val>),
 }
 
 pub fn val_text(v: &Val) -> String {
@@ -26,6 +28,11 @@ pub fn val_text(v: &Val) -> String {
         Val::Int(n) => n.to_string(),
         Val::Bool(b) => b.to_string(),
         Val::Unit => "()".into(),
+        Val::Float(x) => format!("{:?}", x),
+        Val::Array(items) => {
+            let parts: Vec<String> = items.iter().map(val_text).collect();
+            format!("[{}]", parts.join(", "))
+        }
         Val::Record(n, fs) => format!("{} {{ {} }}", n, fields(fs)),
         Val::Variant(n, fs) => {
             if fs.is_empty() {
@@ -69,10 +76,51 @@ impl<'a, 'b> Interp<'a, 'b> {
 
     /// Returns the text of the first refinement the value breaks, if any.
     /// Looks inside records and variants.
-    fn broken(&mut self, ty: &Ty, v: &Val, cur: &str) -> Result<Option<String>, RunErr> {
+    /// Size expressions in the type are read in `senv`.
+    fn broken(
+        &mut self,
+        ty: &Ty,
+        v: &Val,
+        cur: &str,
+        senv: &Env,
+    ) -> Result<Option<String>, RunErr> {
         let ctx = self.ctx;
         let mut t = ty.clone();
+        let none = Env::new();
         for _ in 0..32 {
+            match &t {
+                Ty::App(n, args) => match ctx.expand(n, args) {
+                    Some(x) => {
+                        t = x;
+                        continue;
+                    }
+                    None => break,
+                },
+                Ty::Array(elem, size) => {
+                    let items = match v {
+                        Val::Array(items) => items,
+                        _ => break,
+                    };
+                    if let Some(sz) = size {
+                        let want = self.eval(sz, senv, cur)?;
+                        if want != Val::Int(items.len() as i128) {
+                            return Ok(Some(format!(
+                                "its length is {} but must be {} (which is {})",
+                                items.len(),
+                                fmt_expr(sz),
+                                val_text(&want)
+                            )));
+                        }
+                    }
+                    for (i, it) in items.iter().enumerate() {
+                        if let Some(txt) = self.broken(elem, it, cur, senv)? {
+                            return Ok(Some(format!("element {}: {}", i, txt)));
+                        }
+                    }
+                    break;
+                }
+                _ => {}
+            }
             let name = match &t {
                 Ty::Named(n) => n.clone(),
                 _ => break,
@@ -93,7 +141,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 TypeKind::Record(fs) => {
                     if let Val::Record(_, vals) = v {
                         for ((f, fty), (_, fv)) in fs.iter().zip(vals.iter()) {
-                            if let Some(txt) = self.broken(fty, fv, cur)? {
+                            if let Some(txt) = self.broken(fty, fv, cur, &none)? {
                                 return Ok(Some(format!("field {}: {}", f, txt)));
                             }
                         }
@@ -109,7 +157,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                     if let Val::Variant(vn, vals) = v {
                         if let Some(var) = vs.iter().find(|x| &x.name == vn) {
                             for ((f, fty), (_, fv)) in var.fields.iter().zip(vals.iter()) {
-                                if let Some(txt) = self.broken(fty, fv, cur)? {
+                                if let Some(txt) = self.broken(fty, fv, cur, &none)? {
                                     return Ok(Some(format!("{}.{}: {}", vn, f, txt)));
                                 }
                             }
@@ -120,6 +168,44 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         Ok(None)
+    }
+
+    fn bind_sizes(&self, ty: &Ty, v: &Val, names: &[String], env: &mut Env) {
+        let ctx = self.ctx;
+        let mut t = ty.clone();
+        let mut cur = v.clone();
+        for _ in 0..32 {
+            let next = match &t {
+                Ty::Named(n) => match ctx.types.get(n).map(|td| &td.kind) {
+                    Some(TypeKind::Alias(b)) => b.clone(),
+                    _ => return,
+                },
+                Ty::App(n, args) => match ctx.expand(n, args) {
+                    Some(x) => x,
+                    None => return,
+                },
+                Ty::Array(e, size) => {
+                    let items = match &cur {
+                        Val::Array(items) => items.clone(),
+                        _ => return,
+                    };
+                    if let Some(sz) = size {
+                        if let Expr::Var(n) = &**sz {
+                            if names.contains(n) && !env.contains_key(n) {
+                                env.insert(n.clone(), Val::Int(items.len() as i128));
+                            }
+                        }
+                    }
+                    match items.into_iter().next() {
+                        Some(first) => cur = first,
+                        None => return,
+                    }
+                    (**e).clone()
+                }
+                _ => return,
+            };
+            t = next;
+        }
     }
 
     pub fn call(&mut self, name: &str, args: Vec<Val>, caller: &str) -> Result<Val, RunErr> {
@@ -139,15 +225,24 @@ impl<'a, 'b> Interp<'a, 'b> {
             return Err(RunErr::Other(format!("wrong number of arguments for '{}'", name)));
         }
         let mut env = Env::new();
+        for ((p, _), v) in f.params.iter().zip(args.iter()) {
+            env.insert(p.clone(), v.clone());
+        }
+        // Size parameters take their values from the lengths of the arguments.
+        for ((_, ty), v) in f.params.iter().zip(args.iter()) {
+            self.bind_sizes(ty, v, &f.size_params, &mut env);
+        }
+        for n in &f.size_params {
+            env.entry(n.clone()).or_insert(Val::Int(0));
+        }
         for ((p, ty), v) in f.params.iter().zip(args.iter()) {
-            if let Some(txt) = self.broken(ty, v, name)? {
+            if let Some(txt) = self.broken(ty, v, name, &env)? {
                 return Err(RunErr::Violation {
                     kind: "call_requires",
                     func: caller.to_string(),
                     msg: format!("argument {} = {} of {}: {}", p, val_text(v), name, txt),
                 });
             }
-            env.insert(p.clone(), v.clone());
         }
         for c in &f.requires {
             if self.eval(&c.expr, &env, name)? != Val::Bool(true) {
@@ -168,7 +263,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let r = self.eval(body, &env, name);
         self.depth -= 1;
         let r = r?;
-        if let Some(txt) = self.broken(&f.ret, &r, name)? {
+        if let Some(txt) = self.broken(&f.ret, &r, name, &env)? {
             return Err(RunErr::Violation {
                 kind: "return_refinement",
                 func: name.to_string(),
@@ -223,7 +318,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                     continue;
                 }
             }
-            if let Some(txt) = self.broken(fty, fv, cur)? {
+            if let Some(txt) = self.broken(fty, fv, cur, &Env::new())? {
                 return Err(RunErr::Violation {
                     kind: "field_refinement",
                     func: cur.to_string(),
@@ -247,8 +342,15 @@ impl<'a, 'b> Interp<'a, 'b> {
         Ok(self.exec(e, env.clone(), cur)?.0)
     }
 
-    fn refined(&mut self, ty: &Ty, n: &str, val: &Val, cur: &str) -> Result<(), RunErr> {
-        if let Some(txt) = self.broken(ty, val, cur)? {
+    fn refined(
+        &mut self,
+        ty: &Ty,
+        n: &str,
+        val: &Val,
+        cur: &str,
+        env: &Env,
+    ) -> Result<(), RunErr> {
+        if let Some(txt) = self.broken(ty, val, cur, env)? {
             return Err(RunErr::Violation {
                 kind: "let_refinement",
                 func: cur.to_string(),
@@ -266,7 +368,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             Expr::Let(n, ann, v, rest) | Expr::VarDecl(n, ann, v, rest) => {
                 let val = self.eval(v, &env, cur)?;
                 if let Some(ty) = ann {
-                    self.refined(ty, n, &val, cur)?;
+                    self.refined(ty, n, &val, cur, &env)?;
                 }
                 if matches!(e, Expr::VarDecl(..)) {
                     let key = (cur.to_string(), n.clone());
@@ -285,9 +387,26 @@ impl<'a, 'b> Interp<'a, 'b> {
             Expr::Assign(n, v, rest, _) => {
                 let val = self.eval(v, &env, cur)?;
                 if let Some(ty) = self.var_decl.get(&(cur.to_string(), n.clone())).cloned() {
-                    self.refined(&ty, n, &val, cur)?;
+                    self.refined(&ty, n, &val, cur, &env)?;
                 }
                 env.insert(n.clone(), val);
+                self.exec(rest, env, cur)
+            }
+            Expr::AssignIndex(n, idxs, v, rest, _) => {
+                let val = self.eval(v, &env, cur)?;
+                let mut path = vec![];
+                for i in idxs {
+                    path.push(self.int(i, &env, cur)?);
+                }
+                let old = match env.get(n) {
+                    Some(x) => x.clone(),
+                    None => return Err(RunErr::Other(format!("unknown name '{}'", n))),
+                };
+                let new = Self::updated(old, &path, val, cur)?;
+                if let Some(ty) = self.var_decl.get(&(cur.to_string(), n.clone())).cloned() {
+                    self.refined(&ty, n, &new, cur, &env)?;
+                }
+                env.insert(n.clone(), new);
                 self.exec(rest, env, cur)
             }
             Expr::Seq(first, rest) => {
@@ -332,13 +451,79 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
     }
 
+    fn out_of_range(i: i128, len: usize, cur: &str) -> RunErr {
+        RunErr::Violation {
+            kind: "index_in_range",
+            func: cur.to_string(),
+            msg: format!("index {} is outside an array of length {}", i, len),
+        }
+    }
+
+    /// A copy of `v` with the element at a path of indices replaced.
+    fn updated(v: Val, path: &[i128], new: Val, cur: &str) -> Result<Val, RunErr> {
+        if path.is_empty() {
+            return Ok(new);
+        }
+        let mut items = match v {
+            Val::Array(items) => items,
+            _ => return Err(RunErr::Other("only an array can be indexed".into())),
+        };
+        let i = path[0];
+        if i < 0 || i as usize >= items.len() {
+            return Err(Self::out_of_range(i, items.len(), cur));
+        }
+        let slot = std::mem::replace(&mut items[i as usize], Val::Unit);
+        items[i as usize] = Self::updated(slot, &path[1..], new, cur)?;
+        Ok(Val::Array(items))
+    }
+
     /// The cases that cannot change any variable.
     fn value(&mut self, e: &Expr, env: &Env, cur: &str) -> Result<Val, RunErr> {
         let overflow = || RunErr::Other("integer too large for the interpreter".to_string());
         let ctx = self.ctx;
         Ok(match e {
             Expr::Int(n) => Val::Int(*n),
+            Expr::Float(x) => Val::Float(*x),
             Expr::Bool(b) => Val::Bool(*b),
+            Expr::ArrayLit(items, _) => {
+                let mut vals = Vec::with_capacity(items.len());
+                for it in items {
+                    vals.push(self.eval(it, env, cur)?);
+                }
+                Val::Array(vals)
+            }
+            Expr::Index(a, i, _) => {
+                let items = match self.eval(a, env, cur)? {
+                    Val::Array(items) => items,
+                    _ => return Err(RunErr::Other("only an array can be indexed".into())),
+                };
+                let i = self.int(i, env, cur)?;
+                if i < 0 || i as usize >= items.len() {
+                    return Err(Self::out_of_range(i, items.len(), cur));
+                }
+                items[i as usize].clone()
+            }
+            Expr::Call(name, args, _) if name == "len" && args.len() == 1 => {
+                match self.eval(&args[0], env, cur)? {
+                    Val::Array(items) => Val::Int(items.len() as i128),
+                    _ => return Err(RunErr::Other("'len' needs an array".into())),
+                }
+            }
+            Expr::Call(name, args, _) if name == "fill" && args.len() == 2 => {
+                let n = self.int(&args[0], env, cur)?;
+                let v = self.eval(&args[1], env, cur)?;
+                if n < 0 {
+                    return Err(RunErr::Violation {
+                        kind: "call_requires",
+                        func: cur.to_string(),
+                        msg: format!("fill was given the negative count {}", n),
+                    });
+                }
+                if n > 10_000_000 {
+                    return Err(RunErr::Other("array too large for the interpreter".into()));
+                }
+                Val::Array(vec![v; n as usize])
+            }
             Expr::Var(n) => match env.get(n) {
                 Some(v) => v.clone(),
                 None => {
@@ -349,9 +534,11 @@ impl<'a, 'b> Interp<'a, 'b> {
                     }
                 }
             },
-            Expr::Unary(UnOp::Neg, a) => {
-                Val::Int(self.int(a, env, cur)?.checked_neg().ok_or_else(overflow)?)
-            }
+            Expr::Unary(UnOp::Neg, a) => match self.eval(a, env, cur)? {
+                Val::Float(x) => Val::Float(-x),
+                Val::Int(n) => Val::Int(n.checked_neg().ok_or_else(overflow)?),
+                _ => return Err(RunErr::Other("expected a number".into())),
+            },
             Expr::Unary(UnOp::Not, a) => Val::Bool(!self.boolean(a, env, cur)?),
             Expr::Binary(op, a, b) => match op {
                 BinOp::And => Val::Bool(self.boolean(a, env, cur)? && self.boolean(b, env, cur)?),
@@ -362,7 +549,28 @@ impl<'a, 'b> Interp<'a, 'b> {
                 BinOp::Eq => Val::Bool(self.eval(a, env, cur)? == self.eval(b, env, cur)?),
                 BinOp::Ne => Val::Bool(self.eval(a, env, cur)? != self.eval(b, env, cur)?),
                 _ => {
-                    let x = self.int(a, env, cur)?;
+                    let left = self.eval(a, env, cur)?;
+                    if let Val::Float(x) = left {
+                        let y = match self.eval(b, env, cur)? {
+                            Val::Float(y) => y,
+                            _ => return Err(RunErr::Other("expected an F64".into())),
+                        };
+                        return Ok(match op {
+                            BinOp::Add => Val::Float(x + y),
+                            BinOp::Sub => Val::Float(x - y),
+                            BinOp::Mul => Val::Float(x * y),
+                            BinOp::Div => Val::Float(x / y),
+                            BinOp::Lt => Val::Bool(x < y),
+                            BinOp::Le => Val::Bool(x <= y),
+                            BinOp::Gt => Val::Bool(x > y),
+                            BinOp::Ge => Val::Bool(x >= y),
+                            _ => return Err(RunErr::Other("'%' needs whole numbers".into())),
+                        });
+                    }
+                    let x = match left {
+                        Val::Int(n) => n,
+                        _ => return Err(RunErr::Other("expected an Int".into())),
+                    };
                     let y = self.int(b, env, cur)?;
                     match op {
                         BinOp::Add => Val::Int(x.checked_add(y).ok_or_else(overflow)?),
@@ -403,6 +611,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             | Expr::Let(..)
             | Expr::VarDecl(..)
             | Expr::Assign(..)
+            | Expr::AssignIndex(..)
             | Expr::Seq(..)
             | Expr::While(_)
             | Expr::Unit => self.exec(e, env.clone(), cur)?.0,

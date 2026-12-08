@@ -86,61 +86,157 @@ impl Report {
     }
 }
 
+/// The solver sort for a type. Declares it on first use, after anything it
+/// depends on, so `ctx.decls` ends up in a valid order.
 fn sort(ctx: &Ctx, t: &Ty) -> String {
     match ctx.base(t) {
         Ty::Int => "Int".into(),
         Ty::Bool => "Bool".into(),
-        Ty::Named(n) => format!("T_{}", n),
+        Ty::Float => "F64".into(),
         // Statements have no value, so this sort is never used in a formula.
         Ty::Unit => "Bool".into(),
+        Ty::App(..) => "Int".into(),
+        Ty::Array(e, _) => {
+            let es = sort(ctx, &e);
+            let name = format!("A_{}", es);
+            if ctx.declared.borrow_mut().insert(name.clone()) {
+                ctx.decls.borrow_mut().push(format!(
+                    "(declare-datatypes (({n} 0)) (((mk_{n} (len_{n} Int) (data_{n} (Array Int {es}))))))",
+                    n = name,
+                    es = es
+                ));
+            }
+            name
+        }
+        Ty::Named(n) => {
+            let name = format!("T_{}", n);
+            if !ctx.declared.borrow_mut().insert(name.clone()) {
+                return name;
+            }
+            let td = match ctx.types.get(&n) {
+                Some(td) => *td,
+                None => return name,
+            };
+            let decl = match &td.kind {
+                TypeKind::Alias(_) => return name,
+                TypeKind::Record(fs) => {
+                    let fields: Vec<String> = fs
+                        .iter()
+                        .map(|(f, t)| format!("(f_{}_{} {})", n, f, sort(ctx, t)))
+                        .collect();
+                    format!("(declare-datatypes ((T_{} 0)) (((mk_{} {}))))", n, n, fields.join(" "))
+                }
+                TypeKind::Sum(vs) => {
+                    let ctors: Vec<String> = vs
+                        .iter()
+                        .map(|v| {
+                            let fields: Vec<String> = v
+                                .fields
+                                .iter()
+                                .map(|(f, t)| format!(" (a_{}_{} {})", v.name, f, sort(ctx, t)))
+                                .collect();
+                            format!("(c_{}{})", v.name, fields.join(""))
+                        })
+                        .collect();
+                    format!("(declare-datatypes ((T_{} 0)) (({})))", n, ctors.join(" "))
+                }
+            };
+            ctx.decls.borrow_mut().push(decl);
+            name
+        }
     }
 }
 
-/// Solver declarations for every record and sum type, in dependency order.
-fn datatype_decls(ctx: &Ctx, order: &[&TypeDef]) -> String {
-    let mut out = String::new();
-    for td in order {
-        match &td.kind {
-            TypeKind::Alias(_) => {}
-            TypeKind::Record(fs) => {
-                let fields: Vec<String> = fs
-                    .iter()
-                    .map(|(f, t)| format!("(f_{}_{} {})", td.name, f, sort(ctx, t)))
-                    .collect();
-                out.push_str(&format!(
-                    "(declare-datatypes ((T_{} 0)) (((mk_{} {}))))\n",
-                    td.name,
-                    td.name,
-                    fields.join(" ")
-                ));
+/// The opaque model of floating-point numbers: a sort and uninterpreted
+/// operations. The prover can show shapes and bounds for code that uses
+/// floats, and nothing about the numbers themselves.
+const FLOAT_PRELUDE: &str = "(declare-sort F64 0)
+(declare-fun f_add (F64 F64) F64)
+(declare-fun f_sub (F64 F64) F64)
+(declare-fun f_mul (F64 F64) F64)
+(declare-fun f_div (F64 F64) F64)
+(declare-fun f_neg (F64) F64)
+(declare-fun f_lt (F64 F64) Bool)
+(declare-fun f_le (F64 F64) Bool)
+(declare-fun f_eq (F64 F64) Bool)
+";
+
+fn float_lit(ctx: &Ctx, x: f64) -> String {
+    let text = format!("{:?}", x);
+    let mut lits = ctx.float_lits.borrow_mut();
+    let i = match lits.iter().position(|t| *t == text) {
+        Some(i) => i,
+        None => {
+            lits.push(text);
+            lits.len() - 1
+        }
+    };
+    format!("fl{}", i)
+}
+
+/// True when `==` on this type is plain solver equality.
+fn plain(ctx: &Ctx, t: &Ty) -> bool {
+    match ctx.base(t) {
+        Ty::Int | Ty::Bool => true,
+        Ty::Float | Ty::Array(..) | Ty::Unit | Ty::App(..) => false,
+        Ty::Named(n) => match ctx.types.get(&n).map(|td| &td.kind) {
+            Some(TypeKind::Record(fs)) => fs.iter().all(|(_, t)| plain(ctx, t)),
+            Some(TypeKind::Sum(vs)) => {
+                vs.iter().all(|v| v.fields.iter().all(|(_, t)| plain(ctx, t)))
             }
-            TypeKind::Sum(vs) => {
-                let ctors: Vec<String> = vs
-                    .iter()
-                    .map(|v| {
-                        let fields: Vec<String> = v
-                            .fields
-                            .iter()
-                            .map(|(f, t)| format!(" (a_{}_{} {})", v.name, f, sort(ctx, t)))
-                            .collect();
-                        format!("(c_{}{})", v.name, fields.join(""))
-                    })
-                    .collect();
-                out.push_str(&format!(
-                    "(declare-datatypes ((T_{} 0)) (({})))\n",
-                    td.name,
-                    ctors.join(" ")
-                ));
+            _ => false,
+        },
+    }
+}
+
+/// True when two values of this type can be compared with `==`.
+fn comparable(ctx: &Ctx, t: &Ty) -> bool {
+    match ctx.base(t) {
+        Ty::Float => true,
+        Ty::Array(e, _) => comparable(ctx, &e),
+        other => plain(ctx, &other),
+    }
+}
+
+/// Read element `i` of a solver array value written with `store` and `const`.
+fn array_at(data: &S, i: i128) -> Option<&S> {
+    if let S::L(v) = data {
+        if v.len() == 4 && matches!(&v[0], S::A(a) if a == "store") {
+            let idx = value_text(&v[2]).parse::<i128>().ok()?;
+            return if idx == i { Some(&v[3]) } else { array_at(&v[1], i) };
+        }
+        if v.len() == 2 {
+            if let S::L(h) = &v[0] {
+                if h.len() == 3 && matches!(&h[1], S::A(a) if a == "const") {
+                    return Some(&v[1]);
+                }
             }
         }
     }
-    out
+    None
 }
 
 /// Turn a solver value into an interpreter value of the given type.
 fn val_from_s(ctx: &Ctx, ty: &Ty, s: &S) -> Option<Val> {
     match ctx.base(ty) {
-        Ty::Unit => None,
+        Ty::Unit | Ty::App(..) => None,
+        // Float values are opaque to the prover, so any number will do for a replay.
+        Ty::Float => Some(Val::Float(0.0)),
+        Ty::Array(e, _) => {
+            let args = match s {
+                S::L(v) if v.len() == 3 => &v[1..],
+                _ => return None,
+            };
+            let n = value_text(&args[0]).parse::<i128>().ok()?;
+            if !(0..=4096).contains(&n) {
+                return None;
+            }
+            let mut vals = vec![];
+            for i in 0..n {
+                vals.push(val_from_s(ctx, &e, array_at(&args[1], i)?)?);
+            }
+            Some(Val::Array(vals))
+        }
         Ty::Int => value_text(s).parse::<i128>().ok().map(Val::Int),
         Ty::Bool => match s {
             S::A(a) if a == "true" => Some(Val::Bool(true)),
@@ -229,6 +325,64 @@ fn infer_m(
     ctx: &Ctx,
 ) -> Result<Ty, String> {
     Ok(match e {
+        Expr::Float(_) => Ty::Float,
+        Expr::ArrayLit(items, _) => {
+            let first = match items.first() {
+                Some(x) => infer(x, tenv, ctx)?,
+                None => {
+                    return Err("an empty array literal has no element type: use fill(0, value)".into())
+                }
+            };
+            for it in &items[1..] {
+                let t = infer(it, tenv, ctx)?;
+                if t != first {
+                    return Err(format!(
+                        "array elements differ: {} and {}",
+                        ty_name(&first),
+                        ty_name(&t)
+                    ));
+                }
+            }
+            Ty::Array(Box::new(first), None)
+        }
+        Expr::Index(a, i, _) => {
+            let ta = infer(a, tenv, ctx)?;
+            want(&infer(i, tenv, ctx)?, &Ty::Int, "an index")?;
+            match ta {
+                Ty::Array(e, _) => *e,
+                other => return Err(format!("{} is not an array, so it cannot be indexed", ty_name(&other))),
+            }
+        }
+        Expr::AssignIndex(n, idxs, v, rest, _) => {
+            let mut t = match tenv.get(n) {
+                Some(t) => t.clone(),
+                None => return Err(format!("unknown name '{}'", n)),
+            };
+            if !mset.contains(n) {
+                return Err(format!(
+                    "cannot assign to '{}' here: only a 'var' can be changed, and not from inside an expression used for its value",
+                    n
+                ));
+            }
+            for i in idxs {
+                want(&infer(i, tenv, ctx)?, &Ty::Int, "an index")?;
+                t = match t {
+                    Ty::Array(e, _) => *e,
+                    other => {
+                        return Err(format!("{} is not an array, so it cannot be indexed", ty_name(&other)))
+                    }
+                };
+            }
+            let tv = infer(v, tenv, ctx)?;
+            if tv != t {
+                return Err(format!(
+                    "this element is {} but is assigned {}",
+                    ty_name(&t),
+                    ty_name(&tv)
+                ));
+            }
+            infer_m(rest, tenv, mset, ctx)?
+        }
         Expr::Unit => Ty::Unit,
         Expr::VarDecl(n, ann, v, rest) => {
             unused_name(tenv, n)?;
@@ -237,7 +391,7 @@ fn infer_m(
                 return Err(format!("'{}' is given no value", n));
             }
             if let Some(a) = ann {
-                let ba = ctx.base(a);
+                let ba = known(ctx, a, tenv)?;
                 if ba != tv {
                     return Err(format!(
                         "'{}' is declared {} but its value is {}",
@@ -319,8 +473,13 @@ fn infer_m(
             },
         },
         Expr::Unary(UnOp::Neg, a) => {
-            want(&infer(a, tenv, ctx)?, &Ty::Int, "the operand of '-'")?;
-            Ty::Int
+            let t = infer(a, tenv, ctx)?;
+            if t == Ty::Float {
+                Ty::Float
+            } else {
+                want(&t, &Ty::Int, "the operand of '-'")?;
+                Ty::Int
+            }
         }
         Expr::Unary(UnOp::Not, a) => {
             want(&infer(a, tenv, ctx)?, &Ty::Bool, "the operand of 'not'")?;
@@ -330,7 +489,20 @@ fn infer_m(
             let ta = infer(a, tenv, ctx)?;
             let tb = infer(b, tenv, ctx)?;
             match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
+                    if ta == Ty::Float && tb == Ty::Float =>
+                {
+                    Ty::Float
+                }
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    if ta == Ty::Float && tb == Ty::Float =>
+                {
+                    Ty::Bool
+                }
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                    if (ta == Ty::Float) != (tb == Ty::Float) {
+                        return Err("Int and F64 cannot be mixed in arithmetic".into());
+                    }
                     want(&ta, &Ty::Int, "the left side of an arithmetic operator")?;
                     want(&tb, &Ty::Int, "the right side of an arithmetic operator")?;
                     Ty::Int
@@ -348,6 +520,12 @@ fn infer_m(
                             ty_name(&tb)
                         ));
                     }
+                    if !comparable(ctx, &ta) {
+                        return Err(format!(
+                            "values of type {} cannot be compared with == yet, because they contain F64 or arrays inside a record or sum type",
+                            ty_name(&ta)
+                        ));
+                    }
                     Ty::Bool
                 }
                 BinOp::And | BinOp::Or | BinOp::Implies => {
@@ -356,6 +534,26 @@ fn infer_m(
                     Ty::Bool
                 }
             }
+        }
+        Expr::Call(name, args, _) if name == "len" => {
+            if args.len() != 1 {
+                return Err("'len' takes one argument".into());
+            }
+            match infer(&args[0], tenv, ctx)? {
+                Ty::Array(..) => Ty::Int,
+                other => return Err(format!("'len' needs an array, found {}", ty_name(&other))),
+            }
+        }
+        Expr::Call(name, args, _) if name == "fill" => {
+            if args.len() != 2 {
+                return Err("'fill' takes a count and a value".into());
+            }
+            want(&infer(&args[0], tenv, ctx)?, &Ty::Int, "the count given to 'fill'")?;
+            let tv = infer(&args[1], tenv, ctx)?;
+            if tv == Ty::Unit {
+                return Err("'fill' needs a value".into());
+            }
+            Ty::Array(Box::new(tv), None)
         }
         Expr::Call(name, args, _) => {
             let f = match ctx.fns.get(name) {
@@ -405,7 +603,7 @@ fn infer_m(
                 return Err(format!("'{}' is given no value", n));
             }
             if let Some(a) = ann {
-                let ba = ctx.base(a);
+                let ba = known(ctx, a, tenv)?;
                 if ba != tv {
                     return Err(format!(
                         "'{}' is declared {} but its value is {}",
@@ -565,10 +763,74 @@ fn infer_m(
     })
 }
 
-fn known(ctx: &Ctx, t: &Ty) -> Result<Ty, String> {
-    match ctx.base(t) {
-        Ty::Named(n) if !ctx.types.contains_key(&n) => Err(format!("unknown type '{}'", n)),
-        b => Ok(b),
+/// Check a written type is well formed and return its base type. Size
+/// expressions may use the names in `tenv` and must be whole numbers.
+fn known(ctx: &Ctx, t: &Ty, tenv: &HashMap<String, Ty>) -> Result<Ty, String> {
+    match t {
+        Ty::Int | Ty::Bool | Ty::Float | Ty::Unit => {}
+        Ty::Named(n) => match ctx.types.get(n) {
+            None => return Err(format!("unknown type '{}'", n)),
+            Some(td) if !td.params.is_empty() => {
+                return Err(format!(
+                    "'{}' takes {} size argument(s): write {}<...>",
+                    n,
+                    td.params.len(),
+                    n
+                ))
+            }
+            Some(_) => {}
+        },
+        Ty::App(n, args) => {
+            let td = match ctx.types.get(n) {
+                Some(td) => td,
+                None => return Err(format!("unknown type '{}'", n)),
+            };
+            if td.params.len() != args.len() {
+                return Err(format!(
+                    "'{}' takes {} size argument(s), {} given",
+                    n,
+                    td.params.len(),
+                    args.len()
+                ));
+            }
+            for a in args {
+                want(&infer(a, tenv, ctx)?, &Ty::Int, "a size")?;
+            }
+        }
+        Ty::Array(e, size) => {
+            known(ctx, e, tenv)?;
+            if let Some(sz) = size {
+                want(&infer(sz, tenv, ctx)?, &Ty::Int, "a size")?;
+            }
+        }
+    }
+    Ok(ctx.base(t))
+}
+
+/// The size parameters that can be read off a type as array lengths.
+fn spine_sizes(ctx: &Ctx, ty: &Ty, out: &mut Vec<String>) {
+    let mut t = ty.clone();
+    for _ in 0..32 {
+        let next = match &t {
+            Ty::Named(n) => match ctx.types.get(n).map(|td| &td.kind) {
+                Some(TypeKind::Alias(b)) => b.clone(),
+                _ => return,
+            },
+            Ty::App(n, args) => match ctx.expand(n, args) {
+                Some(x) => x,
+                None => return,
+            },
+            Ty::Array(e, size) => {
+                if let Some(sz) = size {
+                    if let Expr::Var(n) = &**sz {
+                        out.push(n.clone());
+                    }
+                }
+                (**e).clone()
+            }
+            _ => return,
+        };
+        t = next;
     }
 }
 
@@ -581,14 +843,36 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
             return Err("a spec function cannot contain a loop".into());
         }
     }
+    if f.name == "len" || f.name == "fill" {
+        return Err(format!("'{}' is a built-in function and cannot be redefined", f.name));
+    }
     let mut tenv = HashMap::new();
+    for n in &f.size_params {
+        if tenv.insert(n.clone(), Ty::Int).is_some() {
+            return Err(format!("size parameter '{}' is declared twice", n));
+        }
+    }
+    let sizes = tenv.clone();
+    let mut readable = vec![];
     for (p, t) in &f.params {
         if p == "result" || p == "self" {
             return Err(format!("'{}' cannot be used as a parameter name", p));
         }
-        tenv.insert(p.clone(), known(ctx, t)?);
+        let base = known(ctx, t, &sizes)?;
+        if tenv.insert(p.clone(), base).is_some() {
+            return Err(format!("the name '{}' is used twice in the parameters", p));
+        }
+        spine_sizes(ctx, t, &mut readable);
     }
-    let ret = known(ctx, &f.ret)?;
+    for n in &f.size_params {
+        if !readable.contains(n) {
+            return Err(format!(
+                "size parameter '{}' cannot be worked out at a call: it must be the length of an array parameter",
+                n
+            ));
+        }
+    }
+    let ret = known(ctx, &f.ret, &sizes)?;
     for c in &f.requires {
         want(&infer(&c.expr, &tenv, ctx)?, &Ty::Bool, "a requires clause")?;
     }
@@ -655,16 +939,128 @@ struct Sym<'a, 'b> {
     termination_reported: bool,
     /// Declared types of `var`s that carry a refinement to re-check on assignment.
     var_decl: HashMap<String, Ty>,
+    /// Counter for naming bound variables in quantified formulas.
+    qcount: usize,
 }
 
 const MAX_CONTRACT_DEPTH: usize = 3;
 
 impl<'a, 'b> Sym<'a, 'b> {
     fn fresh(&mut self, ty: &Ty) -> String {
+        let s = sort(self.ctx, ty);
+        self.fresh_sort(&s)
+    }
+
+    fn fresh_sort(&mut self, sort_text: &str) -> String {
         self.fresh += 1;
         let n = format!("v{}", self.fresh);
-        self.decls.push(format!("(declare-const {} {})", n, sort(self.ctx, ty)));
+        self.decls.push(format!("(declare-const {} {})", n, sort_text));
         n
+    }
+
+    /// The solver sort of arrays with this element type.
+    fn asort(&self, elem: &Ty) -> String {
+        sort(self.ctx, &Ty::Array(Box::new(elem.clone()), None))
+    }
+
+    /// A solver term saying two values of a type are equal, as `==` means it.
+    fn eq_term(&mut self, ty: &Ty, a: &str, b: &str) -> String {
+        match self.ctx.base(ty) {
+            Ty::Float => format!("(f_eq {} {})", a, b),
+            Ty::Array(e, _) => {
+                let s = self.asort(&e);
+                self.qcount += 1;
+                let q = format!("q{}", self.qcount);
+                let ea = format!("(select (data_{} {}) {})", s, a, q);
+                let eb = format!("(select (data_{} {}) {})", s, b, q);
+                let inner = self.eq_term(&e, &ea, &eb);
+                format!(
+                    "(and (= (len_{s} {a}) (len_{s} {b})) (forall (({q} Int)) (=> (and (<= 0 {q}) (< {q} (len_{s} {a}))) {inner})))",
+                    s = s,
+                    a = a,
+                    b = b,
+                    q = q,
+                    inner = inner
+                )
+            }
+            _ => format!("(= {} {})", a, b),
+        }
+    }
+
+    /// Work out a callee's size parameters from the argument it was given:
+    /// each is the length of the array at the matching depth.
+    fn bind_sizes(&mut self, ty: &Ty, term: &str, names: &[String], cenv: &mut Env) {
+        let ctx = self.ctx;
+        let mut t = ty.clone();
+        let mut term = term.to_string();
+        for _ in 0..32 {
+            let next = match &t {
+                Ty::Named(n) => match ctx.types.get(n).map(|td| &td.kind) {
+                    Some(TypeKind::Alias(b)) => b.clone(),
+                    _ => return,
+                },
+                Ty::App(n, args) => match ctx.expand(n, args) {
+                    Some(x) => x,
+                    None => return,
+                },
+                Ty::Array(e, size) => {
+                    let s = self.asort(&ctx.base(e));
+                    if let Some(sz) = size {
+                        if let Expr::Var(n) = &**sz {
+                            if names.contains(n) && !cenv.contains_key(n) {
+                                cenv.insert(n.clone(), (format!("(len_{} {})", s, term), Ty::Int));
+                            }
+                        }
+                    }
+                    term = format!("(select (data_{} {}) 0)", s, term);
+                    (**e).clone()
+                }
+                _ => return,
+            };
+            t = next;
+        }
+    }
+
+    /// The term for `term` with the element at a path of indices replaced.
+    #[allow(clippy::too_many_arguments)]
+    fn update_path(
+        &mut self,
+        term: &str,
+        ty: &Ty,
+        its: &[String],
+        idxs: &[Expr],
+        v: &str,
+        line: usize,
+        pc: &str,
+        spec: bool,
+    ) -> String {
+        if its.is_empty() {
+            return v.to_string();
+        }
+        let elem = match self.ctx.base(ty) {
+            Ty::Array(e, _) => *e,
+            _ => return v.to_string(),
+        };
+        let s = self.asort(&elem);
+        let i = &its[0];
+        if !spec {
+            self.oblige(
+                "index_in_range",
+                format!("index {} is within the array", fmt_expr(&idxs[0])),
+                line,
+                pc,
+                format!("(and (<= 0 {i}) (< {i} (len_{s} {t})))", i = i, s = s, t = term),
+            );
+        }
+        let at = format!("(select (data_{} {}) {})", s, term, i);
+        let inner = self.update_path(&at, &elem, &its[1..], &idxs[1..], v, line, pc, spec);
+        format!(
+            "(mk_{s} (len_{s} {t}) (store (data_{s} {t}) {i} {inner}))",
+            s = s,
+            t = term,
+            i = i,
+            inner = inner
+        )
     }
 
     fn pred_term(&mut self, pred: &Expr, self_ty: Ty, term: &str, depth: usize) -> String {
@@ -674,13 +1070,60 @@ impl<'a, 'b> Sym<'a, 'b> {
     }
 
     /// Everything a well-formed value of a type satisfies, applied to a term:
-    /// its refinements, those of its fields, and any record condition.
+    /// its refinements, those of its fields and elements, any record
+    /// condition, and array lengths. Size expressions are read in `senv`.
     /// Returns (text, solver term) pairs.
-    fn wf(&mut self, ty: &Ty, term: &str, depth: usize) -> Vec<(String, String)> {
+    fn wf(&mut self, ty: &Ty, term: &str, senv: &Env, depth: usize) -> Vec<(String, String)> {
         let ctx = self.ctx;
         let mut out = vec![];
         let mut t = ty.clone();
+        let none = Env::new();
         for _ in 0..32 {
+            match &t {
+                Ty::App(n, args) => match ctx.expand(n, args) {
+                    Some(x) => {
+                        t = x;
+                        continue;
+                    }
+                    None => break,
+                },
+                Ty::Array(elem, size) => {
+                    let s = self.asort(&ctx.base(elem));
+                    let len = format!("(len_{} {})", s, term);
+                    match size {
+                        Some(sz) => {
+                            let st = self.sym(sz, senv, "true", true, depth + 1);
+                            out.push((
+                                format!("its length is {}", fmt_expr(sz)),
+                                format!("(= {} {})", len, st),
+                            ));
+                        }
+                        None => out.push((
+                            "its length is not negative".to_string(),
+                            format!("(>= {} 0)", len),
+                        )),
+                    }
+                    self.qcount += 1;
+                    let q = format!("q{}", self.qcount);
+                    let et = format!("(select (data_{} {}) {})", s, term, q);
+                    let inner = self.wf(elem, &et, senv, depth);
+                    if !inner.is_empty() {
+                        let texts: Vec<String> = inner.iter().map(|(t, _)| t.clone()).collect();
+                        let terms: Vec<String> = inner.into_iter().map(|(_, t)| t).collect();
+                        out.push((
+                            format!("each element: {}", texts.join(" and ")),
+                            format!(
+                                "(forall (({q} Int)) (=> (and (<= 0 {q}) (< {q} {len})) {body}))",
+                                q = q,
+                                len = len,
+                                body = and_all(&terms)
+                            ),
+                        ));
+                    }
+                    break;
+                }
+                _ => {}
+            }
             let name = match &t {
                 Ty::Named(n) => n.clone(),
                 _ => break,
@@ -700,7 +1143,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                 TypeKind::Record(fs) => {
                     for (f, fty) in fs {
                         let ft = format!("(f_{}_{} {})", name, f, term);
-                        for (txt, s) in self.wf(fty, &ft, depth) {
+                        for (txt, s) in self.wf(fty, &ft, &none, depth) {
                             out.push((format!("field {}: {}", f, txt), s));
                         }
                     }
@@ -714,7 +1157,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                     for v in vs {
                         for (f, fty) in &v.fields {
                             let ft = format!("(a_{}_{} {})", v.name, f, term);
-                            for (txt, s) in self.wf(fty, &ft, depth) {
+                            for (txt, s) in self.wf(fty, &ft, &none, depth) {
                                 out.push((
                                     format!("{}.{}: {}", v.name, f, txt),
                                     format!("(=> ((_ is c_{}) {}) {})", v.name, term, s),
@@ -763,7 +1206,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
             }
             let term = terms.get(f).cloned().unwrap_or_else(|| "0".into());
-            for (txt, goal) in self.wf(fty, &term, depth) {
+            for (txt, goal) in self.wf(fty, &term, &Env::new(), depth) {
                 self.oblige("field_refinement", format!("{}.{}: {}", name, f, txt), line, pc, goal);
             }
         }
@@ -790,8 +1233,13 @@ impl<'a, 'b> Sym<'a, 'b> {
                 None => continue,
             };
             let h = self.fresh(&ty);
+            // The base type still holds (an array's length is never negative),
+            // and so does the declared type if the variable has one.
+            for (_, t) in self.wf(&ty, &h, env, depth) {
+                known.push(t);
+            }
             if let Some(dty) = self.var_decl.get(n).cloned() {
-                for (_, t) in self.wf(&dty, &h, depth) {
+                for (_, t) in self.wf(&dty, &h, env, depth) {
                     known.push(t);
                 }
             }
@@ -818,7 +1266,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                 let ty = infer(v, &tenv_of(env), ctx).unwrap_or(Ty::Int);
                 if let (Some(aty), false) = (ann, spec) {
                     let line = self.cur.line;
-                    for (txt, goal) in self.wf(aty, &tv, depth) {
+                    for (txt, goal) in self.wf(aty, &tv, env, depth) {
                         self.oblige("let_refinement", format!("{}: {}", n, txt), line, pc, goal);
                     }
                 }
@@ -841,13 +1289,33 @@ impl<'a, 'b> Sym<'a, 'b> {
                 let ty = env.get(n).map(|x| x.1.clone()).unwrap_or(Ty::Int);
                 if !spec {
                     if let Some(dty) = self.var_decl.get(n).cloned() {
-                        for (txt, goal) in self.wf(&dty, &tv, depth) {
+                        for (txt, goal) in self.wf(&dty, &tv, env, depth) {
                             self.oblige("let_refinement", format!("{}: {}", n, txt), *line, pc, goal);
                         }
                     }
                 }
                 let mut env2 = env.clone();
                 env2.insert(n.clone(), (tv, ty));
+                self.exec(rest, &env2, pc, spec, depth)
+            }
+            Expr::AssignIndex(n, idxs, v, rest, line) => {
+                let tv = self.sym(v, env, pc, spec, depth);
+                let (cur_t, ty) = match env.get(n) {
+                    Some(x) => x.clone(),
+                    None => ("0".to_string(), Ty::Int),
+                };
+                let its: Vec<String> =
+                    idxs.iter().map(|i| self.sym(i, env, pc, spec, depth)).collect();
+                let new_t = self.update_path(&cur_t, &ty, &its, idxs, &tv, *line, pc, spec);
+                if !spec {
+                    if let Some(dty) = self.var_decl.get(n).cloned() {
+                        for (txt, goal) in self.wf(&dty, &new_t, env, depth) {
+                            self.oblige("let_refinement", format!("{}: {}", n, txt), *line, pc, goal);
+                        }
+                    }
+                }
+                let mut env2 = env.clone();
+                env2.insert(n.clone(), (new_t, ty));
                 self.exec(rest, &env2, pc, spec, depth)
             }
             Expr::Seq(first, rest) => {
@@ -988,6 +1456,41 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
             }
             Expr::Bool(b) => b.to_string(),
+            Expr::Float(x) => float_lit(ctx, *x),
+            Expr::ArrayLit(items, _) => {
+                let terms: Vec<String> =
+                    items.iter().map(|i| self.sym(i, env, pc, spec, depth)).collect();
+                let ety = match items.first() {
+                    Some(x) => infer(x, &tenv_of(env), ctx).unwrap_or(Ty::Int),
+                    None => Ty::Int,
+                };
+                let s = self.asort(&ety);
+                let es = sort(ctx, &ety);
+                let mut data = self.fresh_sort(&format!("(Array Int {})", es));
+                for (i, t) in terms.iter().enumerate() {
+                    data = format!("(store {} {} {})", data, i, t);
+                }
+                format!("(mk_{} {} {})", s, terms.len(), data)
+            }
+            Expr::Index(a, i, line) => {
+                let ta = self.sym(a, env, pc, spec, depth);
+                let ti = self.sym(i, env, pc, spec, depth);
+                let elem = match infer(a, &tenv_of(env), ctx) {
+                    Ok(Ty::Array(e, _)) => *e,
+                    _ => return "0".into(),
+                };
+                let s = self.asort(&elem);
+                if !spec {
+                    self.oblige(
+                        "index_in_range",
+                        format!("index {} is within {}", fmt_expr(i), fmt_expr(a)),
+                        *line,
+                        pc,
+                        format!("(and (<= 0 {i}) (< {i} (len_{s} {a})))", i = ti, s = s, a = ta),
+                    );
+                }
+                format!("(select (data_{} {}) {})", s, ta, ti)
+            }
             Expr::Var(n) => match env.get(n) {
                 Some((t, _)) => t.clone(),
                 None => {
@@ -998,10 +1501,38 @@ impl<'a, 'b> Sym<'a, 'b> {
                     }
                 }
             },
-            Expr::Unary(UnOp::Neg, a) => format!("(- {})", self.sym(a, env, pc, spec, depth)),
+            Expr::Unary(UnOp::Neg, a) => {
+                let t = self.sym(a, env, pc, spec, depth);
+                if infer(a, &tenv_of(env), ctx) == Ok(Ty::Float) {
+                    format!("(f_neg {})", t)
+                } else {
+                    format!("(- {})", t)
+                }
+            }
             Expr::Unary(UnOp::Not, a) => format!("(not {})", self.sym(a, env, pc, spec, depth)),
             Expr::Binary(op, a, b) => {
                 let ta = self.sym(a, env, pc, spec, depth);
+                let aty = match op {
+                    BinOp::And | BinOp::Or | BinOp::Implies => Ty::Bool,
+                    _ => infer(a, &tenv_of(env), ctx).unwrap_or(Ty::Int),
+                };
+                if aty == Ty::Float {
+                    // Floats are opaque: every operation is an unknown function.
+                    let tb = self.sym(b, env, pc, spec, depth);
+                    return match op {
+                        BinOp::Add => format!("(f_add {} {})", ta, tb),
+                        BinOp::Sub => format!("(f_sub {} {})", ta, tb),
+                        BinOp::Mul => format!("(f_mul {} {})", ta, tb),
+                        BinOp::Div => format!("(f_div {} {})", ta, tb),
+                        BinOp::Lt => format!("(f_lt {} {})", ta, tb),
+                        BinOp::Le => format!("(f_le {} {})", ta, tb),
+                        BinOp::Gt => format!("(f_lt {} {})", tb, ta),
+                        BinOp::Ge => format!("(f_le {} {})", tb, ta),
+                        BinOp::Eq => format!("(f_eq {} {})", ta, tb),
+                        BinOp::Ne => format!("(not (f_eq {} {}))", ta, tb),
+                        _ => "0".into(),
+                    };
+                }
                 match op {
                     BinOp::And => {
                         let tb = self.sym(b, env, &and2(pc, &ta), spec, depth);
@@ -1035,8 +1566,8 @@ impl<'a, 'b> Sym<'a, 'b> {
                                 let f = if *op == BinOp::Div { "div" } else { "mod" };
                                 format!("({} {} {})", f, ta, tb)
                             }
-                            BinOp::Eq => format!("(= {} {})", ta, tb),
-                            BinOp::Ne => format!("(not (= {} {}))", ta, tb),
+                            BinOp::Eq => self.eq_term(&aty, &ta, &tb),
+                            BinOp::Ne => format!("(not {})", self.eq_term(&aty, &ta, &tb)),
                             BinOp::Lt => format!("(< {} {})", ta, tb),
                             BinOp::Le => format!("(<= {} {})", ta, tb),
                             BinOp::Gt => format!("(> {} {})", ta, tb),
@@ -1051,6 +1582,7 @@ impl<'a, 'b> Sym<'a, 'b> {
             | Expr::Let(..)
             | Expr::VarDecl(..)
             | Expr::Assign(..)
+            | Expr::AssignIndex(..)
             | Expr::Seq(..)
             | Expr::While(_)
             | Expr::Unit => self.exec(e, env, pc, spec, depth).0,
@@ -1149,6 +1681,30 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
                 out
             }
+            Expr::Call(name, args, _) if name == "len" && args.len() == 1 => {
+                let t = self.sym(&args[0], env, pc, spec, depth);
+                match infer(&args[0], &tenv_of(env), ctx) {
+                    Ok(Ty::Array(e, _)) => format!("(len_{} {})", self.asort(&e), t),
+                    _ => "0".into(),
+                }
+            }
+            Expr::Call(name, args, line) if name == "fill" && args.len() == 2 => {
+                let n = self.sym(&args[0], env, pc, spec, depth);
+                let v = self.sym(&args[1], env, pc, spec, depth);
+                let vty = infer(&args[1], &tenv_of(env), ctx).unwrap_or(Ty::Int);
+                if !spec {
+                    self.oblige(
+                        "call_requires",
+                        format!("call to fill: the count {} is not negative", fmt_expr(&args[0])),
+                        *line,
+                        pc,
+                        format!("(>= {} 0)", n),
+                    );
+                }
+                let s = self.asort(&vty);
+                let es = sort(ctx, &vty);
+                format!("(mk_{} {} ((as const (Array Int {})) {}))", s, n, es, v)
+            }
             Expr::Call(name, args, line) => {
                 let argt: Vec<String> =
                     args.iter().map(|a| self.sym(a, env, pc, spec, depth)).collect();
@@ -1166,10 +1722,13 @@ impl<'a, 'b> Sym<'a, 'b> {
                 for ((p, pty), t) in callee.params.iter().zip(&argt) {
                     cenv.insert(p.clone(), (t.clone(), ctx.base(pty)));
                 }
+                for ((_, pty), t) in callee.params.iter().zip(&argt) {
+                    self.bind_sizes(pty, t, &callee.size_params, &mut cenv);
+                }
                 // What the callee demands of its caller.
                 let mut pre: Vec<(String, String)> = vec![];
                 for ((p, ty), t) in callee.params.iter().zip(&argt) {
-                    for (txt, term) in self.wf(ty, t, depth) {
+                    for (txt, term) in self.wf(ty, t, &cenv, depth) {
                         pre.push((format!("argument {}: {}", p, txt), term));
                     }
                 }
@@ -1271,7 +1830,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                 // What the caller may assume about the result.
                 cenv.insert("result".into(), (r.clone(), ret));
                 let mut post: Vec<String> =
-                    self.wf(&callee.ret, &r, depth).into_iter().map(|(_, t)| t).collect();
+                    self.wf(&callee.ret, &r, &cenv, depth).into_iter().map(|(_, t)| t).collect();
                 for c in &callee.ensures {
                     post.push(self.sym(&c.expr, &cenv, "true", true, depth + 1));
                 }
@@ -1304,8 +1863,16 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
         errors: vec![],
         termination_reported: false,
         var_decl: HashMap::new(),
+        qcount: 0,
     };
     let mut params = vec![];
+    let mut assumptions = vec![];
+    for n in &f.size_params {
+        let name = format!("p_{}", n);
+        s.decls.push(format!("(declare-const {} Int)", name));
+        assumptions.push(format!("(>= {} 0)", name));
+        s.penv.insert(n.clone(), (name, Ty::Int));
+    }
     for (p, ty) in &f.params {
         let name = format!("p_{}", p);
         s.decls.push(format!("(declare-const {} {})", name, sort(ctx, ty)));
@@ -1313,10 +1880,9 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
         params.push((p.clone(), name, ty.clone()));
     }
     let penv = s.penv.clone();
-    let mut assumptions = vec![];
     for (p, ty) in &f.params {
         let term = penv[p].0.clone();
-        for (_, t) in s.wf(ty, &term, 0) {
+        for (_, t) in s.wf(ty, &term, &penv, 0) {
             assumptions.push(t);
         }
     }
@@ -1328,7 +1894,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
     let body_t = s.sym(body, &penv, "true", false, 0);
     s.decls.push(format!("(declare-const res_ {})", sort(ctx, &f.ret)));
     s.facts.push(format!("(= res_ {})", body_t));
-    for (txt, goal) in s.wf(&f.ret, "res_", 0) {
+    for (txt, goal) in s.wf(&f.ret, "res_", &penv, 0) {
         s.oblige("return_refinement", format!("the result: {}", txt), f.line, "true", goal);
     }
     let mut renv = penv.clone();
@@ -1349,6 +1915,115 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
     }
     diags.append(&mut s.errors);
     Work { f, params, decls: s.decls, assumptions, facts: s.facts, obls: s.obls }
+}
+
+/// A contract broken by a generated test input.
+struct TestFailure {
+    kind: &'static str,
+    msg: String,
+    args: Vec<Val>,
+}
+
+/// A small value of a type, varied by `seed`. Sizes come from `sizes`.
+fn gen_val(
+    ctx: &Ctx,
+    it: &mut Interp,
+    ty: &Ty,
+    sizes: &HashMap<String, Val>,
+    seed: usize,
+) -> Option<Val> {
+    match ty {
+        Ty::Int => Some(Val::Int([0, 1, -1, 2, 5, 3][seed % 6])),
+        Ty::Bool => Some(Val::Bool(seed % 2 == 0)),
+        Ty::Float => Some(Val::Float([0.0, 1.0, -2.5][seed % 3])),
+        Ty::Unit => None,
+        Ty::App(n, args) => {
+            let t = ctx.expand(n, args)?;
+            gen_val(ctx, it, &t, sizes, seed)
+        }
+        Ty::Array(e, size) => {
+            let n = match size {
+                Some(sz) => match it.eval(sz, sizes, "<test>").ok()? {
+                    Val::Int(n) => n,
+                    _ => return None,
+                },
+                None => (seed % 4) as i128,
+            };
+            if !(0..=8).contains(&n) {
+                return None;
+            }
+            let mut items = vec![];
+            for i in 0..n {
+                items.push(gen_val(ctx, it, e, sizes, seed + i as usize)?);
+            }
+            Some(Val::Array(items))
+        }
+        Ty::Named(n) => {
+            let td = *ctx.types.get(n)?;
+            match &td.kind {
+                TypeKind::Alias(b) => gen_val(ctx, it, b, sizes, seed),
+                TypeKind::Record(fs) => {
+                    let mut vals = vec![];
+                    for (i, (f, t)) in fs.iter().enumerate() {
+                        vals.push((f.clone(), gen_val(ctx, it, t, sizes, seed + i)?));
+                    }
+                    Some(Val::Record(n.clone(), vals))
+                }
+                TypeKind::Sum(vs) => {
+                    let v = &vs[seed % vs.len()];
+                    let mut vals = vec![];
+                    for (i, (f, t)) in v.fields.iter().enumerate() {
+                        vals.push((f.clone(), gen_val(ctx, it, t, sizes, seed + i)?));
+                    }
+                    Some(Val::Variant(v.name.clone(), vals))
+                }
+            }
+        }
+    }
+}
+
+/// Run a function on a few hundred small inputs and collect the contracts it
+/// breaks. Used when the solver cannot decide an obligation: a failing run is
+/// a real counterexample, whatever the solver said.
+fn run_tests(ctx: &Ctx, f: &FnDef) -> Vec<TestFailure> {
+    let mut out: Vec<TestFailure> = vec![];
+    let combos = 4usize.pow(f.size_params.len().min(3) as u32);
+    let mut runs = 0;
+    for c in 0..combos {
+        let mut sizes = HashMap::new();
+        let mut x = c;
+        for n in &f.size_params {
+            sizes.insert(n.clone(), Val::Int((x % 4) as i128));
+            x /= 4;
+        }
+        for seed in 0..6 {
+            if runs >= 400 || out.len() >= 20 {
+                return out;
+            }
+            runs += 1;
+            let mut it = Interp::new(ctx, 20_000);
+            let mut args = vec![];
+            for (i, (_, ty)) in f.params.iter().enumerate() {
+                match gen_val(ctx, &mut it, ty, &sizes, seed + i) {
+                    Some(v) => args.push(v),
+                    None => break,
+                }
+            }
+            if args.len() != f.params.len() {
+                continue;
+            }
+            // A violation blamed on "<test>" means the inputs themselves were
+            // not allowed, which is not a failure of the function.
+            if let Err(RunErr::Violation { kind, func, msg }) =
+                it.call(&f.name, args.clone(), "<test>")
+            {
+                if func == f.name && !out.iter().any(|t| t.kind == kind && t.msg == msg) {
+                    out.push(TestFailure { kind, msg, args });
+                }
+            }
+        }
+    }
+    out
 }
 
 fn script_for(w: &Work) -> String {
@@ -1393,6 +2068,7 @@ fn kind_label(kind: &str) -> &'static str {
         "let_refinement" => "refinement of a local",
         "field_refinement" => "condition on a constructed value",
         "loop_invariant" => "loop invariant",
+        "index_in_range" => "index bound",
         "termination" => "termination",
         _ => "obligation",
     }
@@ -1416,6 +2092,10 @@ fn suggestions_for(kind: &str, f: &FnDef, level: Level) -> Vec<String> {
         "field_refinement" => vec![
             "guard the construction with an 'if' that establishes the condition".to_string(),
             format!("or add the condition to the requires of '{}'", f.name),
+        ],
+        "index_in_range" => vec![
+            "guard the index with an 'if', or bound it in a loop invariant".to_string(),
+            format!("or add a requires clause to '{}' that bounds it", f.name),
         ],
         "loop_invariant" => vec![
             "if the invariant is true but not proven, it may be too weak to prove itself: add what else stays true on every pass".to_string(),
@@ -1448,6 +2128,29 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
     };
     if diags.is_empty() {
         for td in &m.types {
+            // Every type a definition mentions must itself be well formed.
+            let sizes: HashMap<String, Ty> =
+                td.params.iter().map(|n| (n.clone(), Ty::Int)).collect();
+            let none = HashMap::new();
+            let mentioned: Vec<(&Ty, &HashMap<String, Ty>)> = match &td.kind {
+                TypeKind::Alias(b) => vec![(b, &sizes)],
+                TypeKind::Record(fs) => fs.iter().map(|(_, t)| (t, &none)).collect(),
+                TypeKind::Sum(vs) => {
+                    vs.iter().flat_map(|v| v.fields.iter().map(|(_, t)| (t, &none))).collect()
+                }
+            };
+            for (t, scope) in mentioned {
+                if let Err(msg) = known(&ctx, t, scope) {
+                    diags.push(Diag::new(
+                        "E0201",
+                        "error",
+                        "type_error",
+                        "",
+                        td.line,
+                        format!("type '{}': {}", td.name, msg),
+                    ));
+                }
+            }
             let self_ty = match &td.kind {
                 TypeKind::Alias(b) => ctx.base(b),
                 _ => Ty::Named(td.name.clone()),
@@ -1527,8 +2230,21 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
         }
     }
 
+    let _ = &order;
     let mut script = format!("(set-option :timeout {})\n", timeout_ms);
-    script.push_str(&datatype_decls(&ctx, &order));
+    // Without model-based instantiation the solver answers "unknown" at once
+    // when a quantified obligation does not follow, instead of searching until
+    // the timeout. Proofs are unaffected on everything tried so far, and
+    // counterexamples for those cases come from running tests instead.
+    script.push_str("(set-option :smt.mbqi false)\n");
+    script.push_str(FLOAT_PRELUDE);
+    for i in 0..ctx.float_lits.borrow().len() {
+        script.push_str(&format!("(declare-const fl{} F64)\n", i));
+    }
+    for d in ctx.decls.borrow().iter() {
+        script.push_str(d);
+        script.push('\n');
+    }
     for w in &works {
         script.push_str(&script_for(w));
     }
@@ -1548,6 +2264,27 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             vec![]
         }
     };
+    // A solver error other than "no model after a proof" means the script
+    // itself was malformed. Report it once, not once per obligation.
+    let mut protocol_error = false;
+    for it in &items {
+        if let S::L(v) = it {
+            if let (Some(S::A(head)), Some(S::A(msg))) = (v.first(), v.get(1)) {
+                if head == "error" && !msg.contains("model is not available") {
+                    protocol_error = true;
+                    diags.push(Diag::new(
+                        "E0002",
+                        "error",
+                        "solver_protocol",
+                        "",
+                        0,
+                        format!("the solver rejected the generated script: {}", msg),
+                    ));
+                    break;
+                }
+            }
+        }
+    }
     let mut cursor = 0;
     let take = |cursor: &mut usize| -> Option<S> {
         let it = items.get(*cursor).cloned();
@@ -1592,9 +2329,14 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
         }
         let mut needs_abort = false;
         let mut refuted = false;
+        let mut tests: Option<Vec<TestFailure>> = None;
         for o in &w.obls {
             let st = status(&take(&mut cursor));
             let values = if w.params.is_empty() { None } else { take(&mut cursor) };
+            if protocol_error {
+                sum.failed += 1;
+                continue;
+            }
             if st != "sat" && st != "unsat" && st != "unknown" && st != "timeout" {
                 diags.push(Diag::new(
                     "E0002",
@@ -1692,6 +2434,26 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 }
             }
 
+            // No confirmed counterexample from the solver: try generated inputs.
+            // Skipped once the function has a confirmed failure: what follows is
+            // usually the same mistake again and is deferred below.
+            if confirmed != Some(true) && !refuted && o.kind != "termination" {
+                let found = tests.get_or_insert_with(|| run_tests(&ctx, f));
+                let hit = found.iter().find(|t| {
+                    t.kind == o.kind && (o.kind != "ensures" || t.msg.ends_with(&o.text))
+                });
+                if let Some(t) = hit {
+                    confirmed = Some(true);
+                    run_note = t.msg.clone();
+                    cex = w
+                        .params
+                        .iter()
+                        .zip(&t.args)
+                        .map(|((src, _, _), v)| (src.clone(), val_text(v)))
+                        .collect();
+                }
+            }
+
             if confirmed == Some(true) {
                 let mut d = Diag::new(
                     "E0401",
@@ -1721,7 +2483,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 );
                 d.clause = o.text.clone();
                 diags.push(d);
-            } else if refuted && st == "sat" {
+            } else if refuted && o.kind != "termination" {
                 // Most likely the same mistake seen from further downstream.
                 sum.deferred += 1;
             } else {

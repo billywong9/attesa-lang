@@ -239,3 +239,91 @@ fn a_loop_needs_a_decreases_clause() {
     assert!(!ok);
     assert!(json.contains("this loop has no decreases clause"), "{}", json);
 }
+
+#[test]
+fn vectors_and_matrices_are_fully_proven() {
+    let (ok, json) = check("vectors");
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"proven\": 83,"), "{}", json);
+    assert!(json.contains("\"failed\": 0,"), "{}", json);
+    assert!(json.contains("\"examples_failed\": 0,"), "{}", json);
+    // Matrix multiplication, with its three nested loops, needs no runtime checks.
+    assert!(json.contains("\"name\": \"multiply\", \"proven\": 23, \"runtime_checked\": 0, \"failed\": 0"), "{}", json);
+}
+
+#[test]
+fn every_shape_and_index_mistake_is_refuted() {
+    let (ok, json) = check("vectors_bug");
+    assert!(!ok);
+    for function in ["total", "mismatched", "bad_product", "transpose", "pick", "append"] {
+        let needle = format!(
+            "\"code\": \"E0401\", \"severity\": \"error\", \"kind\": \"contract_refuted\", \"function\": \"{}\"",
+            function
+        );
+        assert!(json.contains(&needle), "no confirmed failure for {}: {}", function, json);
+    }
+    assert!(json.contains("its length is 4 but must be n (which is 3)"), "{}", json);
+    assert!(json.contains("its length is 2 but must be k (which is 3)"), "{}", json);
+    assert!(json.contains("index -1 is outside an array of length 0"), "{}", json);
+    // The correct helpers in the same file are still proven.
+    assert!(json.contains("\"name\": \"multiply\", \"proven\": 23, \"runtime_checked\": 0, \"failed\": 0"), "{}", json);
+}
+
+#[test]
+fn a_fixed_length_is_part_of_the_type() {
+    let (ok, json) = check_text(
+        "fixedlen",
+        "fn grow(a: Array<Int, 3>) -> Array<Int, 4>\n  effects: none\n{\n  a\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("its length is 3 but must be 4"), "{}", json);
+}
+
+#[test]
+fn sizes_are_compared_as_numbers_not_as_text() {
+    let (ok, json) = check_text(
+        "sizearith",
+        "fn same<n: Size>(a: Array<Int, n + 1>, b: Array<Int, 1 + n>) -> Array<Int, 1 + n>\n  effects: none\n{\n  a\n}\n\
+         fn id<n: Size>(a: Array<Int, n>) -> Array<Int, n>\n  effects: none\n{\n  a\n}\n",
+    );
+    // 'same' cannot work out n from 'n + 1', so it is rejected for that reason,
+    // while 'id' is accepted.
+    assert!(!ok);
+    assert!(json.contains("size parameter 'n' cannot be worked out at a call"), "{}", json);
+    let (ok2, json2) = check_text(
+        "sizearith2",
+        "fn widen<n: Size>(a: Array<Int, n>, extra: Array<Int, n + 1>) -> Array<Int, 1 + n>\n  effects: none\n{\n  extra\n}\n",
+    );
+    assert!(ok2, "{}", json2);
+}
+
+#[test]
+fn floats_are_opaque_to_the_prover() {
+    // Nothing about a float's value is provable, not even that it equals
+    // itself, which is false for NaN.
+    let (ok, json) = check_text(
+        "floatopaque",
+        "fn same(x: F64) -> F64\n  effects: none\n  ensures: result == x\n{\n  x\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("\"kind\": \"not_proven\""), "{}", json);
+}
+
+#[test]
+fn int_and_float_cannot_be_mixed() {
+    let (ok, json) = check_text(
+        "mix",
+        "fn f(x: F64) -> F64\n  effects: none\n{\n  x + 1\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("Int and F64 cannot be mixed in arithmetic"), "{}", json);
+}
+
+#[test]
+fn float_arithmetic_runs_in_the_interpreter() {
+    assert_eq!(eval("vectors", "dot([1.0, 2.0], [3.0, 4.0])"), (true, "11.0".to_string()));
+    assert_eq!(
+        eval("vectors", "transpose([[1.0, 2.0], [3.0, 4.0]])"),
+        (true, "[[1.0, 3.0], [2.0, 4.0]]".to_string())
+    );
+}

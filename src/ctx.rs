@@ -1,19 +1,32 @@
 //! Lookup tables for a module: its functions, types and variants.
 
 use crate::ast::*;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 pub struct Ctx<'a> {
     pub fns: HashMap<String, &'a FnDef>,
     pub types: HashMap<String, &'a TypeDef>,
     /// Variant name to its sum type and position within it.
     pub variants: HashMap<String, (&'a TypeDef, usize)>,
+    /// Solver declarations for the types used so far, in dependency order.
+    pub decls: RefCell<Vec<String>>,
+    pub declared: RefCell<HashSet<String>>,
+    /// Text of each distinct floating-point literal; its position names it.
+    pub float_lits: RefCell<Vec<String>>,
 }
 
 impl<'a> Ctx<'a> {
     /// Build the tables. The second value lists (line, message) for duplicates.
     pub fn build(m: &'a Module) -> (Ctx<'a>, Vec<(usize, String)>) {
-        let mut c = Ctx { fns: HashMap::new(), types: HashMap::new(), variants: HashMap::new() };
+        let mut c = Ctx {
+            fns: HashMap::new(),
+            types: HashMap::new(),
+            variants: HashMap::new(),
+            decls: RefCell::new(vec![]),
+            declared: RefCell::new(HashSet::new()),
+            float_lits: RefCell::new(vec![]),
+        };
         let mut errs = vec![];
         for td in &m.types {
             if c.types.insert(td.name.clone(), td).is_some() {
@@ -40,18 +53,39 @@ impl<'a> Ctx<'a> {
         (c, errs)
     }
 
-    /// Follow aliases until reaching Int, Bool, a record or a sum type.
+    /// The type behind a parameterised alias, with its arguments filled in.
+    pub fn expand(&self, name: &str, args: &[Expr]) -> Option<Ty> {
+        let td = self.types.get(name)?;
+        if let TypeKind::Alias(b) = &td.kind {
+            if td.params.len() != args.len() {
+                return None;
+            }
+            let map: HashMap<String, Expr> =
+                td.params.iter().cloned().zip(args.iter().cloned()).collect();
+            return Some(subst_ty(b, &map));
+        }
+        None
+    }
+
+    /// Follow aliases until reaching a built-in type, a record or a sum type.
+    /// Array lengths are dropped: the base type says what a value is made of,
+    /// and lengths are proven separately.
     pub fn base(&self, ty: &Ty) -> Ty {
         let mut t = ty.clone();
         for _ in 0..32 {
             let next = match &t {
                 Ty::Named(n) => match self.types.get(n) {
                     Some(td) => match &td.kind {
-                        TypeKind::Alias(b) => b.clone(),
+                        TypeKind::Alias(b) if td.params.is_empty() => b.clone(),
                         _ => return t,
                     },
                     None => return t,
                 },
+                Ty::App(n, args) => match self.expand(n, args) {
+                    Some(x) => x,
+                    None => return t,
+                },
+                Ty::Array(e, _) => return Ty::Array(Box::new(self.base(e)), None),
                 _ => return t,
             };
             t = next;
@@ -104,11 +138,14 @@ impl<'a> Ctx<'a> {
 
     fn deps(td: &TypeDef) -> Vec<String> {
         let mut out = vec![];
-        let mut add = |t: &Ty| {
-            if let Ty::Named(n) = t {
-                out.push(n.clone());
+        fn names(t: &Ty, out: &mut Vec<String>) {
+            match t {
+                Ty::Named(n) | Ty::App(n, _) => out.push(n.clone()),
+                Ty::Array(e, _) => names(e, out),
+                _ => {}
             }
-        };
+        }
+        let mut add = |t: &Ty| names(t, &mut out);
         match &td.kind {
             TypeKind::Alias(b) => add(b),
             TypeKind::Record(fs) => fs.iter().for_each(|(_, t)| add(t)),

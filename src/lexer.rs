@@ -4,6 +4,7 @@
 pub enum Tok {
     Ident(String),
     Int(i128),
+    Float(f64),
     Str(String),
     Sym(&'static str),
     Eof,
@@ -56,6 +57,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, (usize, String)> {
         if c.is_ascii_digit() {
             while i < b.len() && ((b[i] as char).is_ascii_digit() || b[i] == b'_') {
                 i += 1;
+            }
+            // A '.' followed by a digit continues the number as a float.
+            if i + 1 < b.len() && b[i] == b'.' && (b[i + 1] as char).is_ascii_digit() {
+                i += 1;
+                while i < b.len() && ((b[i] as char).is_ascii_digit() || b[i] == b'_') {
+                    i += 1;
+                }
+                let text: String = src[start..i].chars().filter(|c| *c != '_').collect();
+                let x = text
+                    .parse::<f64>()
+                    .map_err(|_| (line, format!("invalid number: {}", text)))?;
+                out.push(Token { tok: Tok::Float(x), line, start, end: i });
+                continue;
             }
             let text: String = src[start..i].chars().filter(|c| *c != '_').collect();
             let n = text

@@ -1,0 +1,164 @@
+// Vectors and matrices whose sizes are part of their types.
+// A size parameter such as n is worked out from the arguments at each call,
+// and every length and every index is proven before the program runs.
+// Floating-point values themselves are opaque to the prover.
+module vectors
+  level: proven
+
+type Vector<n: Size> = Array<F64, n>
+
+// m rows, each a vector of n numbers.
+type Matrix<m: Size, n: Size> = Array<Vector<n>, m>
+
+pub fn dot<n: Size>(a: Vector<n>, b: Vector<n>) -> F64
+  intent:  "Return the sum of the products of matching elements."
+  effects: none
+  examples:
+    dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) == 32.0
+    dot(fill(0, 0.0), fill(0, 0.0)) == 0.0
+{
+  var total = 0.0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    total = total + a[i] * b[i]
+    i = i + 1
+  }
+  total
+}
+
+pub fn add<n: Size>(a: Vector<n>, b: Vector<n>) -> Vector<n>
+  intent:  "Add two vectors element by element."
+  effects: none
+  examples:
+    add([1.0, 2.0], [10.0, 20.0]) == [11.0, 22.0]
+{
+  var out: Vector<n> = fill(n, 0.0)
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    out[i] = a[i] + b[i]
+    i = i + 1
+  }
+  out
+}
+
+pub fn scale<n: Size>(a: Vector<n>, by: F64) -> Vector<n>
+  intent:  "Multiply every element of a vector by a number."
+  effects: none
+  examples:
+    scale([1.0, 2.0], 3.0) == [3.0, 6.0]
+{
+  var out: Vector<n> = a
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    out[i] = a[i] * by
+    i = i + 1
+  }
+  out
+}
+
+pub fn append<n: Size>(a: Vector<n>, x: F64) -> Vector<n + 1>
+  intent:  "Return a vector one longer, with x at the end."
+  effects: none
+  examples:
+    append([1.0, 2.0], 3.0) == [1.0, 2.0, 3.0]
+{
+  var out: Vector<n + 1> = fill(n + 1, x)
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    out[i] = a[i]
+    i = i + 1
+  }
+  out
+}
+
+pub fn zeros<m: Size, n: Size>(like: Matrix<m, n>) -> Matrix<m, n>
+  intent:  "Return a matrix of zeros with the same shape as another."
+  effects: none
+  examples:
+    zeros([[1.0, 2.0], [3.0, 4.0]]) == [[0.0, 0.0], [0.0, 0.0]]
+{
+  fill(m, fill(n, 0.0))
+}
+
+pub fn transpose<m: Size, n: Size>(a: Matrix<m, n>) -> Matrix<n, m>
+  intent:  "Swap the rows and columns of a matrix."
+  effects: none
+  examples:
+    transpose([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) == [[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]
+{
+  var out: Matrix<n, m> = fill(n, fill(m, 0.0))
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    decreases: m - i
+  {
+    var j = 0
+    while j < n
+      invariant: 0 <= j and j <= n
+      decreases: n - j
+    {
+      out[j][i] = a[i][j]
+      j = j + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
+pub fn multiply<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n>
+  intent:  "Multiply two matrices whose inner dimensions agree."
+  effects: none
+  examples:
+    multiply([[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]])
+      == [[19.0, 22.0], [43.0, 50.0]]
+    multiply([[1.0, 2.0, 3.0]], [[1.0], [1.0], [1.0]]) == [[6.0]]
+{
+  var out: Matrix<m, n> = fill(m, fill(n, 0.0))
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    decreases: m - i
+  {
+    var j = 0
+    while j < n
+      invariant: 0 <= j and j <= n
+      decreases: n - j
+    {
+      var total = 0.0
+      var x = 0
+      while x < k
+        invariant: 0 <= x and x <= k
+        decreases: k - x
+      {
+        total = total + a[i][x] * b[x][j]
+        x = x + 1
+      }
+      out[i][j] = total
+      j = j + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
+// Shapes compose: (2 x 3) times (3 x 4) gives (2 x 4), proven at this call.
+pub fn layer(weights: Matrix<2, 3>, inputs: Matrix<3, 4>) -> Matrix<2, 4>
+  intent:  "Apply a fixed-size weight matrix to a batch of inputs."
+  effects: none
+  examples:
+    layer(fill(2, fill(3, 1.0)), fill(3, fill(4, 2.0))) == fill(2, fill(4, 6.0))
+{
+  multiply(weights, inputs)
+}

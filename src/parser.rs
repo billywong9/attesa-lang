@@ -77,6 +77,7 @@ impl<'a> Parser<'a> {
         match self.peek() {
             Tok::Ident(s) => format!("'{}'", s),
             Tok::Int(n) => format!("'{}'", n),
+            Tok::Float(x) => format!("'{:?}'", x),
             Tok::Str(_) => "a string".into(),
             Tok::Sym(s) => format!("'{}'", s),
             Tok::Eof => "end of file".into(),
@@ -120,9 +121,9 @@ impl<'a> Parser<'a> {
 
     fn starts_expr(&self) -> bool {
         match self.peek() {
-            Tok::Int(_) => true,
+            Tok::Int(_) | Tok::Float(_) => true,
             Tok::Ident(k) => !ITEM_WORDS.contains(&k.as_str()),
-            Tok::Sym("(") | Tok::Sym("-") => true,
+            Tok::Sym("(") | Tok::Sym("-") | Tok::Sym("[") => true,
             _ => false,
         }
     }
@@ -175,8 +176,78 @@ impl<'a> Parser<'a> {
         Ok(match n.as_str() {
             "Int" => Ty::Int,
             "Bool" => Ty::Bool,
-            _ => Ty::Named(n),
+            "F64" => Ty::Float,
+            "Array" => {
+                self.expect_sym("<")?;
+                let elem = self.ty()?;
+                // A size is arithmetic only, so '>' always closes the list.
+                let size = if self.eat_sym(",") { Some(Box::new(self.add()?)) } else { None };
+                self.expect_sym(">")?;
+                Ty::Array(Box::new(elem), size)
+            }
+            _ => {
+                if self.eat_sym("<") {
+                    let mut args = vec![];
+                    while !self.is_sym(">") {
+                        args.push(self.add()?);
+                        if !self.eat_sym(",") {
+                            break;
+                        }
+                    }
+                    self.expect_sym(">")?;
+                    Ty::App(n, args)
+                } else {
+                    Ty::Named(n)
+                }
+            }
         })
+    }
+
+    /// `<n: Size, m: Size>` after a type or function name, if present.
+    fn size_params(&mut self) -> PResult<Vec<String>> {
+        let mut out = vec![];
+        if self.eat_sym("<") {
+            while !self.is_sym(">") {
+                let n = self.ident()?;
+                self.expect_sym(":")?;
+                let kind = self.ident()?;
+                if kind != "Size" {
+                    return self.err(format!(
+                        "only Size parameters are supported so far, found '{}'",
+                        kind
+                    ));
+                }
+                out.push(n);
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+            self.expect_sym(">")?;
+        }
+        Ok(out)
+    }
+
+    /// True when the tokens ahead read `name[...][...] =`.
+    fn index_assign_ahead(&self) -> bool {
+        let mut i = 1;
+        let mut seen = false;
+        while matches!(self.peek_at(i), Tok::Sym("[")) {
+            let mut depth = 0;
+            loop {
+                match self.peek_at(i) {
+                    Tok::Sym("[") => depth += 1,
+                    Tok::Sym("]") => depth -= 1,
+                    Tok::Eof => return false,
+                    _ => {}
+                }
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            seen = true;
+        }
+        seen && matches!(self.peek_at(i), Tok::Sym("="))
     }
 
     /// Field declarations, after the opening '{' has been consumed.
@@ -205,6 +276,7 @@ impl<'a> Parser<'a> {
         if !capitalised(&name) {
             return self.err(format!("type names start with a capital letter: '{}'", name));
         }
+        let params = self.size_params()?;
         self.expect_sym("=")?;
         let starts_sum = self.is_sym("|")
             || (matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Sym("|")));
@@ -243,7 +315,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        Ok(TypeDef { name, kind, pred, line })
+        if !params.is_empty() && (pred.is_some() || !matches!(kind, TypeKind::Alias(_))) {
+            return self.err(
+                "size parameters are only supported on a plain alias, such as type Vector<n: Size> = Array<F64, n>"
+                    .into(),
+            );
+        }
+        Ok(TypeDef { name, params, kind, pred, line })
     }
 
     /// `field: value` pairs, after the opening '{' has been consumed.
@@ -292,6 +370,17 @@ impl<'a> Parser<'a> {
                 self.next();
                 let f = self.ident()?;
                 e = Expr::Field(Box::new(e), f);
+            } else if self.is_sym("[") && self.line() == self.toks[self.pos - 1].line {
+                // An index's '[' sits on the same line as what it indexes, so
+                // an array literal on the next line is not swallowed.
+                let line = self.line();
+                self.next();
+                let saved = self.no_lit;
+                self.no_lit = false;
+                let i = self.expr()?;
+                self.no_lit = saved;
+                self.expect_sym("]")?;
+                e = Expr::Index(Box::new(e), Box::new(i), line);
             } else if self.is_kw("with") && matches!(self.peek_at(1), Tok::Sym("{")) {
                 let line = self.line();
                 self.next();
@@ -360,6 +449,7 @@ impl<'a> Parser<'a> {
             return self.err(format!("expected 'fn', found {}", self.describe()));
         }
         let name = self.ident()?;
+        let size_params = self.size_params()?;
         self.expect_sym("(")?;
         let mut params = vec![];
         while !self.is_sym(")") {
@@ -377,6 +467,7 @@ impl<'a> Parser<'a> {
 
         let mut f = FnDef {
             name,
+            size_params,
             params,
             ret,
             intent: None,
@@ -479,6 +570,19 @@ impl<'a> Parser<'a> {
                 let v = self.expr()?;
                 let rest = self.block_body()?;
                 return Ok(Expr::Assign(name, Box::new(v), Box::new(rest), line));
+            }
+            if self.index_assign_ahead() {
+                let line = self.line();
+                self.next();
+                let mut idxs = vec![];
+                while self.eat_sym("[") {
+                    idxs.push(self.expr()?);
+                    self.expect_sym("]")?;
+                }
+                self.expect_sym("=")?;
+                let v = self.expr()?;
+                let rest = self.block_body()?;
+                return Ok(Expr::AssignIndex(name, idxs, Box::new(v), Box::new(rest), line));
             }
         }
         let e = self.expr()?;
@@ -583,6 +687,26 @@ impl<'a> Parser<'a> {
             Tok::Int(n) => {
                 self.next();
                 Ok(Expr::Int(n))
+            }
+            Tok::Float(x) => {
+                self.next();
+                Ok(Expr::Float(x))
+            }
+            Tok::Sym("[") => {
+                let line = self.line();
+                self.next();
+                let saved = self.no_lit;
+                self.no_lit = false;
+                let mut items = vec![];
+                while !self.is_sym("]") {
+                    items.push(self.expr()?);
+                    if !self.eat_sym(",") {
+                        break;
+                    }
+                }
+                self.no_lit = saved;
+                self.expect_sym("]")?;
+                Ok(Expr::ArrayLit(items, line))
             }
             Tok::Sym("(") => {
                 self.next();

@@ -1,10 +1,18 @@
 //! Syntax tree for the Attesa subset the prototype understands.
 
+use std::collections::HashMap;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
     Int,
     Bool,
+    /// A 64-bit floating-point number. The prover treats its values as opaque.
+    Float,
     Named(String),
+    /// A type alias applied to size arguments, such as `Vector<n>`.
+    App(String, Vec<Expr>),
+    /// `Array<T>` or `Array<T, n>`: elements and an optional length.
+    Array(Box<Ty>, Option<Box<Expr>>),
     /// The type of a statement: a loop, an assignment, an `if` with no value.
     Unit,
 }
@@ -13,7 +21,14 @@ pub fn ty_name(t: &Ty) -> String {
     match t {
         Ty::Int => "Int".into(),
         Ty::Bool => "Bool".into(),
+        Ty::Float => "F64".into(),
         Ty::Named(n) => n.clone(),
+        Ty::App(n, args) => {
+            let a: Vec<String> = args.iter().map(fmt_expr).collect();
+            format!("{}<{}>", n, a.join(", "))
+        }
+        Ty::Array(e, Some(n)) => format!("Array<{}, {}>", ty_name(e), fmt_expr(n)),
+        Ty::Array(e, None) => format!("Array<{}>", ty_name(e)),
         Ty::Unit => "no value".into(),
     }
 }
@@ -42,9 +57,10 @@ pub enum BinOp {
     Implies,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Int(i128),
+    Float(f64),
     Bool(bool),
     Var(String),
     Unary(UnOp, Box<Expr>),
@@ -71,9 +87,15 @@ pub enum Expr {
     While(Box<WhileLoop>),
     /// The end of a block that produces no value.
     Unit,
+    /// `[a, b, c]`
+    ArrayLit(Vec<Expr>, usize),
+    /// `array[index]`
+    Index(Box<Expr>, Box<Expr>, usize),
+    /// `name[i][j] = value` followed by the rest of the block.
+    AssignIndex(String, Vec<Expr>, Box<Expr>, Box<Expr>, usize),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WhileLoop {
     pub cond: Expr,
     pub invariants: Vec<Clause>,
@@ -86,9 +108,15 @@ pub struct WhileLoop {
 pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     match e {
-        Expr::Int(_) | Expr::Bool(_) | Expr::Var(_) | Expr::Unit => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Var(_) | Expr::Unit => {}
         Expr::Unary(_, a) | Expr::Field(a, _) => walk(a, f),
-        Expr::Binary(_, a, b) | Expr::Seq(a, b) => {
+        Expr::ArrayLit(items, _) => items.iter().for_each(|a| walk(a, f)),
+        Expr::AssignIndex(_, idxs, v, rest, _) => {
+            idxs.iter().for_each(|a| walk(a, f));
+            walk(v, f);
+            walk(rest, f);
+        }
+        Expr::Binary(_, a, b) | Expr::Seq(a, b) | Expr::Index(a, b, _) => {
             walk(a, f);
             walk(b, f);
         }
@@ -126,7 +154,7 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 pub fn assigned(e: &Expr) -> Vec<String> {
     let mut out = vec![];
     walk(e, &mut |x| {
-        if let Expr::Assign(n, _, _, _) = x {
+        if let Expr::Assign(n, _, _, _) | Expr::AssignIndex(n, _, _, _, _) = x {
             if !out.contains(n) {
                 out.push(n.clone());
             }
@@ -146,14 +174,14 @@ pub fn has_loop(e: &Expr) -> bool {
     found
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Pattern {
     Wildcard,
     /// Variant name, then (field, name it is bound to) pairs.
     Variant(String, Vec<(String, String)>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Arm {
     pub pat: Pattern,
     pub body: Expr,
@@ -176,13 +204,15 @@ pub enum TypeKind {
 #[derive(Debug, Clone)]
 pub struct TypeDef {
     pub name: String,
+    /// Size parameters, as in `type Vector<n: Size> = ...`.
+    pub params: Vec<String>,
     pub kind: TypeKind,
     pub pred: Option<Expr>,
     pub line: usize,
 }
 
 /// One contract clause, with its source text kept for diagnostics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Clause {
     pub expr: Expr,
     pub checked: bool,
@@ -193,6 +223,9 @@ pub struct Clause {
 #[derive(Debug, Clone)]
 pub struct FnDef {
     pub name: String,
+    /// Size parameters, as in `fn dot<n: Size>(...)`. Their values are worked
+    /// out from the lengths of the arguments at each call.
+    pub size_params: Vec<String>,
     pub params: Vec<(String, Ty)>,
     pub ret: Ty,
     pub intent: Option<String>,
@@ -255,8 +288,18 @@ fn op_text(op: BinOp) -> &'static str {
 pub fn fmt_expr(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Float(x) => format!("{:?}", x),
         Expr::Bool(b) => b.to_string(),
         Expr::Var(n) => n.clone(),
+        Expr::ArrayLit(items, _) => {
+            let a: Vec<String> = items.iter().map(fmt_expr).collect();
+            format!("[{}]", a.join(", "))
+        }
+        Expr::Index(a, i, _) => format!("{}[{}]", fmt_atom(a), fmt_expr(i)),
+        Expr::AssignIndex(n, idxs, v, rest, _) => {
+            let path: String = idxs.iter().map(|i| format!("[{}]", fmt_expr(i))).collect();
+            format!("{}{} = {} {}", n, path, fmt_expr(v), fmt_expr(rest))
+        }
         Expr::Unary(UnOp::Neg, a) => format!("-{}", fmt_atom(a)),
         Expr::Unary(UnOp::Not, a) => format!("not {}", fmt_atom(a)),
         Expr::Binary(op, a, b) => format!("{} {} {}", fmt_atom(a), op_text(*op), fmt_atom(b)),
@@ -316,9 +359,38 @@ pub fn fmt_pattern(p: &Pattern) -> String {
 
 fn fmt_atom(e: &Expr) -> String {
     match e {
-        Expr::Int(_) | Expr::Bool(_) | Expr::Var(_) | Expr::Call(..) | Expr::Field(..) => {
-            fmt_expr(e)
-        }
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Var(_)
+        | Expr::Call(..)
+        | Expr::Field(..)
+        | Expr::Index(..)
+        | Expr::ArrayLit(..) => fmt_expr(e),
         _ => format!("({})", fmt_expr(e)),
+    }
+}
+
+/// Replace names in a size expression. Only arithmetic is rewritten.
+pub fn subst_expr(e: &Expr, map: &HashMap<String, Expr>) -> Expr {
+    match e {
+        Expr::Var(n) => map.get(n).cloned().unwrap_or_else(|| e.clone()),
+        Expr::Unary(op, a) => Expr::Unary(*op, Box::new(subst_expr(a, map))),
+        Expr::Binary(op, a, b) => {
+            Expr::Binary(*op, Box::new(subst_expr(a, map)), Box::new(subst_expr(b, map)))
+        }
+        _ => e.clone(),
+    }
+}
+
+/// Replace names in the size expressions of a type.
+pub fn subst_ty(t: &Ty, map: &HashMap<String, Expr>) -> Ty {
+    match t {
+        Ty::Array(e, s) => Ty::Array(
+            Box::new(subst_ty(e, map)),
+            s.as_ref().map(|x| Box::new(subst_expr(x, map))),
+        ),
+        Ty::App(n, args) => Ty::App(n.clone(), args.iter().map(|a| subst_expr(a, map)).collect()),
+        _ => t.clone(),
     }
 }

@@ -1,0 +1,146 @@
+// Six shape and index mistakes the checker should reject.
+module vectors_bug
+  level: proven
+
+type Vector<n: Size> = Array<F64, n>
+type Matrix<m: Size, n: Size> = Array<Vector<n>, m>
+
+fn add<n: Size>(a: Vector<n>, b: Vector<n>) -> Vector<n>
+  effects: none
+{
+  var out: Vector<n> = fill(n, 0.0)
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    out[i] = a[i] + b[i]
+    i = i + 1
+  }
+  out
+}
+
+fn multiply<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n>
+  effects: none
+{
+  var out: Matrix<m, n> = fill(m, fill(n, 0.0))
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    decreases: m - i
+  {
+    var j = 0
+    while j < n
+      invariant: 0 <= j and j <= n
+      decreases: n - j
+    {
+      var total = 0.0
+      var x = 0
+      while x < k
+        invariant: 0 <= x and x <= k
+        decreases: k - x
+      {
+        total = total + a[i][x] * b[x][j]
+        x = x + 1
+      }
+      out[i][j] = total
+      j = j + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
+// Mistake 1: the loop reads one element past the end.
+pub fn total<n: Size>(a: Vector<n>) -> F64
+  intent:  "Add up the elements of a vector."
+  effects: none
+  examples:
+    total(fill(0, 1.0)) == 0.0
+{
+  var sum = 0.0
+  var i = 0
+  while i <= n
+    invariant: 0 <= i and i <= n + 1
+    decreases: n + 1 - i
+  {
+    sum = sum + a[i]
+    i = i + 1
+  }
+  sum
+}
+
+// Mistake 2: vectors of different lengths cannot be added.
+pub fn mismatched(a: Vector<3>, b: Vector<4>) -> Vector<3>
+  intent:  "Add two vectors."
+  effects: none
+  examples:
+    len(mismatched(fill(3, 1.0), fill(4, 1.0))) == 3
+{
+  add(a, b)
+}
+
+// Mistake 3: (2 x 3) times (2 x 3) does not line up.
+pub fn bad_product(a: Matrix<2, 3>, b: Matrix<2, 3>) -> Matrix<2, 3>
+  intent:  "Multiply two matrices."
+  effects: none
+  examples:
+    len(bad_product(fill(2, fill(3, 1.0)), fill(2, fill(3, 1.0)))) == 2
+{
+  multiply(a, b)
+}
+
+// Mistake 4: the result has the rows and columns the wrong way round.
+pub fn transpose<m: Size, n: Size>(a: Matrix<m, n>) -> Matrix<m, n>
+  intent:  "Swap the rows and columns of a matrix."
+  effects: none
+  examples:
+    len(transpose(fill(2, fill(3, 1.0)))) == 3
+{
+  var out: Matrix<n, m> = fill(n, fill(m, 0.0))
+  var i = 0
+  while i < m
+    invariant: 0 <= i and i <= m
+    decreases: m - i
+  {
+    var j = 0
+    while j < n
+      invariant: 0 <= j and j <= n
+      decreases: n - j
+    {
+      out[j][i] = a[i][j]
+      j = j + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
+// Mistake 5: nothing says the index is inside the vector.
+pub fn pick<n: Size>(a: Vector<n>, i: Int) -> F64
+  intent:  "Return one element of a vector."
+  effects: none
+  examples:
+    pick([5.0, 6.0], 1) == 6.0
+{
+  a[i]
+}
+
+// Mistake 6: the declared length of the result is one too short.
+pub fn append<n: Size>(a: Vector<n>, x: F64) -> Vector<n>
+  intent:  "Return a vector one longer, with x at the end."
+  effects: none
+  examples:
+    len(append([1.0], 2.0)) == 2
+{
+  var out: Vector<n + 1> = fill(n + 1, x)
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    out[i] = a[i]
+    i = i + 1
+  }
+  out
+}

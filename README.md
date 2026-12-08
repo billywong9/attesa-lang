@@ -4,7 +4,7 @@ Attesa is a programming language for software that is written mostly by AI and
 reviewed by people. Every function states its contract, its effects and its
 resource use, and the compiler proves the body against them.
 
-This repository holds the **prototype checker**, version 0.3. It covers a small
+This repository holds the **prototype checker**, version 0.4. It covers a small
 subset of the language and exists to test two claims the design depends on:
 
 1. A useful share of contracts can be proven automatically.
@@ -40,11 +40,13 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
     suggestion: or add a requires clause that excludes the failing inputs
 ```
 
-## Language subset in 0.3
+## Language subset in 0.4
 
 | Area | Supported |
 | --- | --- |
-| Types | `Int` (unbounded), `Bool`, refinement types (`type Money = Int where self >= 0`) |
+| Types | `Int` (unbounded), `Bool`, `F64`, refinement types (`type Money = Int where self >= 0`) |
+| Arrays | `Array<T>` and `Array<T, n>`, literals, indexing, element assignment, `len` and `fill` |
+| Sizes in types | Size parameters on functions and aliases: `fn dot<n: Size>(a: Vector<n>, b: Vector<n>)` |
 | Records | `type Account = { id: Int, balance: Money }`, field access, `with` updates, an optional `where` condition on the whole record |
 | Sum types | `type E = \| A \| B { x: Int }`, with exhaustive `match` |
 | Functions | Parameters, a return type, a body of statements ending in a value |
@@ -58,8 +60,45 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
 Obligations the checker raises: postconditions, return-type refinements,
 preconditions at call sites, refinements on record and variant fields when a
 value is built or updated, record conditions, refinements on annotated `let`
-and `var` bindings, loop invariants (on entry and after each pass), division by
-zero, and termination of recursion and loops.
+and `var` bindings, loop invariants (on entry and after each pass), array
+lengths, index bounds, division by zero, and termination of recursion and loops.
+
+### Vectors, matrices and sizes
+
+```
+type Vector<n: Size> = Array<F64, n>
+type Matrix<m: Size, n: Size> = Array<Vector<n>, m>
+
+pub fn multiply<m: Size, k: Size, n: Size>(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n>
+```
+
+- **A length is part of a type.** Passing a `Vector<4>` where a `Vector<3>` is
+  expected is an error, with the offending values shown.
+- **Size parameters are worked out at each call** from the lengths of the
+  arguments. Each one must therefore be the length of some array parameter.
+- **Sizes are numbers to the prover**, so `Array<Int, n + 1>` and
+  `Array<Int, 1 + n>` are the same type.
+- **Every index is proven in range.** There are no bounds checks left to run.
+- **A `var` with a sized type keeps its shape.** Declaring
+  `var out: Matrix<m, n>` is enough for the checker to re-prove the shape on
+  every assignment, so loops over matrices need no shape invariants.
+
+`examples/vectors.atsa` has dot product, vector addition, transpose and matrix
+multiplication, all fully proven.
+
+### Floating-point numbers
+
+`F64` values are opaque to the prover. It proves shapes, bounds and effects for
+code that uses floats, and nothing about the numbers themselves, not even that
+a value equals itself (which is false for NaN). Float contracts therefore need
+the `checked` level. `Int` and `F64` cannot be mixed in arithmetic.
+
+### When the solver cannot decide
+
+For an obligation the solver neither proves nor refutes, the checker runs the
+function on a few hundred small generated inputs. A run that breaks the
+contract is a real counterexample and is reported as one. This matters most
+for arrays, where the solver often answers "unknown" for a false claim.
 
 ### Loops
 
@@ -99,7 +138,7 @@ specification. It uses a module-specific `TransferResult` type in place of
 ### Strictness levels
 
 - `strict` and `proven`: an unproven obligation fails the build. The two levels
-  behave the same in 0.3, because there is no proof language yet.
+  behave the same in 0.4, because there is no proof language yet.
 - `checked`: an unproven obligation is kept as a runtime check, and the function
   must declare the `abort` effect. A contract with a confirmed counterexample is
   rejected at every level.
@@ -113,28 +152,32 @@ unambiguous:
   the name before them.
 - A function body's `{` starts a new line.
 
-## Not in 0.3
+## Not in 0.4
 
-Generic types (so no `Option<T>`, `Result<T, E>` or collections); recursive
-types; text; `for` loops; assignment to a single field; ownership, regions and the `allocates`
+Type parameters (so no `Option<T>` or `Result<T, E>`); size parameters on
+records and sum types; operators and indexing defined through traits; slices;
+conversion between `Int` and `F64`; recursive types; text; `for` loops;
+assignment to a single field; ownership, regions and the `allocates`
 clause; traits; concurrency; effect handlers; supplied proofs; the code store;
 compilation to native code. `eval` is the only way to run a program.
 
 ## Measurements so far
 
-From `scripts/bench.sh` on the ten example modules (15 runs each, one machine):
+From `scripts/bench.sh` on the twelve example modules (15 runs each, one machine):
 
 | Module | Obligations | Proven | Runtime-checked | Failed | Median check time |
 | --- | --- | --- | --- | --- | --- |
 | `bank` | 17 | 17 | 0 | 0 | 14 ms |
 | `math` | 27 | 27 | 0 | 0 | 19 ms |
-| `transfer` | 18 | 18 | 0 | 0 | 16 ms |
-| `shapes` | 10 | 10 | 0 | 0 | 14 ms |
-| `loops` | 45 | 45 | 0 | 0 | 19 ms |
-| `effects` | 1 | 1 | 0 | 0 | 9 ms |
-| `bank_bug` (two planted bugs) | 6 | 4 | 0 | 2 | 13 ms |
-| `shapes_bug` (three planted bugs) | 6 | 3 | 0 | 3 | 15 ms |
-| `loops_bug` (four planted bugs) | 23 | 19 | 0 | 4 | 425 ms |
+| `transfer` | 18 | 18 | 0 | 0 | 17 ms |
+| `shapes` | 10 | 10 | 0 | 0 | 16 ms |
+| `loops` | 45 | 45 | 0 | 0 | 24 ms |
+| `vectors` | 83 | 83 | 0 | 0 | 41 ms |
+| `effects` | 1 | 1 | 0 | 0 | 11 ms |
+| `bank_bug` (two planted bugs) | 6 | 4 | 0 | 2 | 12 ms |
+| `shapes_bug` (three planted bugs) | 6 | 3 | 0 | 3 | 16 ms |
+| `loops_bug` (four planted bugs) | 23 | 19 | 0 | 4 | 450 ms |
+| `vectors_bug` (six planted bugs) | 70 | 64 | 0 | 6 | 52 ms |
 | `checked` | 9 | 8 | 1 | 0 | 2,017 ms |
 
 What these numbers do and do not show:
@@ -176,18 +219,19 @@ The checker has no Rust dependencies outside the standard library.
 | `src/smt.rs` | Running the solver and reading its answers |
 | `src/interp.rs` | Interpreter for examples and counterexample replay |
 | `src/main.rs` | Command line and output formats |
-| `examples/` | Example modules, including four that are meant to fail |
+| `examples/` | Example modules, including five that are meant to fail |
 | `tests/` | End-to-end tests over the examples |
 
 ## Next steps
 
-Attesa is meant to be usable for ML work, so the type system has to carry the
-sizes of vectors and matrices. That sets the order:
+Attesa is meant to be usable for ML work. Sizes in types are now in place, so
+the remaining order is:
 
-1. Generic types that take numbers as well as types as parameters, so a matrix
-   carries its dimensions and a shape mismatch is a compile error.
-2. Floating-point numbers and a built-in fixed-size array with proven bounds.
-3. Operators and indexing defined through traits.
+1. Operators and indexing defined through traits, and conversion between `Int`
+   and `F64`.
+2. Type parameters, so `Option`, `Result` and generic containers can be written.
+3. Calling existing numerical libraries through trusted interop, with shapes
+   proven at the boundary.
 4. A task set for AI models: given the specification and this checker, how often
    do they produce verified programs?
 5. Incremental checking with cached results per definition.
