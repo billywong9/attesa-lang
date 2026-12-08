@@ -378,11 +378,11 @@ pub fn running_total<n: Size>(a: Array<Int, n>) -> Array<Int, n>
 
 ### Indexes and spec functions inside contracts
 
-An index or a spec function call inside a contract is not checked on its own.
-If it can be out of range, or outside the spec function's `requires`, nothing
-is known about its value, and the clause will come back as "could not be
-proven". Guard it with `implies` or `and`, both of which apply only when
-their left side is true:
+A contract clause must have a value for every input the function accepts. A
+clause that reads outside an array, divides by zero or calls a spec function
+outside its `requires` is reported as `E0407`, with an input that shows it.
+Guard such a clause with `implies`, `and` or `or`, which read their right
+side only when the left side leaves the answer open:
 
 ```
 ensures:   n >= 2 implies result[0] == a[n - 1]
@@ -508,6 +508,7 @@ again there.
 | `E0403` | No input satisfies the `requires` | Relax it |
 | `E0404` | Termination not proven, no `decreases`, or functions that call each other | Add or correct the measure |
 | `E0406` | The function relies on a spec function that did not verify | Fix that spec function first |
+| `E0407` | A contract clause has no value for some input: it reads outside an array or calls a spec function outside its `requires` | Guard the clause, for example `n >= 1 implies ...`, or add a `requires` |
 | `E0501` | An example evaluates to false or breaks a contract | Fix the example or the function |
 | `W0701`, `W0702` | Missing `intent` or `examples` on a public function | Optional |
 

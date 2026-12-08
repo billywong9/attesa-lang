@@ -183,6 +183,17 @@ function on a few hundred small generated inputs. A run that breaks the
 contract is a real counterexample and is reported as one. This matters most
 for arrays, where the solver often answers "unknown" for a false claim.
 
+### Clauses that have no value
+
+A contract clause such as `ensures: a[0] == result` has no value when `a` is
+empty. The solver treats a read outside an array as some unknown number, so it
+can even prove such a clause (`a[0] == a[0]`). The checker therefore also runs
+each function whose clauses index, divide or call a function on a few dozen
+small inputs, and reports a clause that cannot be evaluated as `E0407`. This is
+testing, not proof: a clause that loses its value only on large or unusual
+inputs is not caught. A proof obligation for every such read is the complete
+answer and is not built yet.
+
 ### Loops
 
 ```
@@ -266,6 +277,8 @@ From `scripts/bench.sh` on the seventeen example modules (15 runs each, one mach
 | `vectors_bug` (six planted bugs) | 70 | 64 | 0 | 6 | 45 ms |
 | `matrix_bug` (five planted bugs) | 52 | 47 | 0 | 5 | 123 ms |
 | `contents_bug` (seven planted bugs) | 39 | 32 | 0 | 7 | 32 ms |
+| `undefined_bug` (four clauses with no value) | 27 | 23 | 0 | 4 | 18 ms |
+| `guide_patterns` | 78 | 78 | 0 | 0 | 35 ms |
 | `checked` | 9 | 8 | 1 | 0 | 2,017 ms |
 
 What these numbers do and do not show:

@@ -299,7 +299,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         for c in &f.requires {
-            if self.eval(&c.expr, &env, name)? != Val::Bool(true) {
+            if !self.clause(&c.expr, &env, name, "requires", &c.text)? {
                 return Err(RunErr::Violation {
                     kind: "call_requires",
                     func: caller.to_string(),
@@ -326,7 +326,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         env.insert("result".into(), r.clone());
         for c in &f.ensures {
-            if self.eval(&c.expr, &env, name)? != Val::Bool(true) {
+            if !self.clause(&c.expr, &env, name, "ensures", &c.text)? {
                 return Err(RunErr::Violation {
                     kind: "ensures",
                     func: name.to_string(),
@@ -335,6 +335,31 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         Ok(r)
+    }
+
+    /// Evaluates a contract clause. A clause that cannot be evaluated, because
+    /// it reads outside an array, divides by zero or calls a spec function
+    /// outside its precondition, is reported as the fault of the function
+    /// that owns the clause, not as a failure of whatever was being checked.
+    fn clause(
+        &mut self,
+        e: &Expr,
+        env: &Env,
+        cur: &str,
+        what: &str,
+        text: &str,
+    ) -> Result<bool, RunErr> {
+        match self.eval(e, env, cur) {
+            Ok(v) => Ok(v == Val::Bool(true)),
+            Err(RunErr::Violation { kind, msg, .. }) if kind != "contract_undefined" => {
+                Err(RunErr::Violation {
+                    kind: "contract_undefined",
+                    func: cur.to_string(),
+                    msg: format!("the {} clause '{}' has no value: {}", what, text, msg),
+                })
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn int(&mut self, e: &Expr, env: &Env, cur: &str) -> Result<i128, RunErr> {
@@ -483,7 +508,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             Expr::While(w) => {
                 loop {
                     for inv in &w.invariants {
-                        if self.eval(&inv.expr, &env, cur)? != Val::Bool(true) {
+                        if !self.clause(&inv.expr, &env, cur, "invariant", &inv.text)? {
                             return Err(RunErr::Violation {
                                 kind: "loop_invariant",
                                 func: cur.to_string(),

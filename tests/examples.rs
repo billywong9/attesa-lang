@@ -526,3 +526,28 @@ fn guide_patterns_verify() {
     assert!(ok, "{}", out);
     assert!(out.contains("\"failed\": 0") || out.contains("\"failed\":0"), "{}", out);
 }
+
+#[test]
+fn clauses_without_a_value_are_reported() {
+    // Reading outside an array, or calling a spec function outside its
+    // precondition, inside a contract. The last case is proven by the
+    // solver and must still be rejected.
+    let (ok, out) = check("undefined_bug");
+    assert!(!ok, "{}", out);
+    assert_eq!(out.matches("E0407").count(), 4, "{}", out);
+    for f in ["biggest", "first_pos", "count", "same"] {
+        assert!(out.contains(&format!("\"function\": \"{}\"", f)), "{}: {}", f, out);
+    }
+    assert!(out.contains("index 0 is outside an array of length 0"), "{}", out);
+    assert!(out.contains("max_to requires"), "{}", out);
+}
+
+#[test]
+fn guarded_clauses_are_not_reported() {
+    let (ok, out) = check_text(
+        "guarded",
+        "module guarded\npub fn first_or_zero<n: Size>(a: Array<Int, n>) -> Int\n  intent: \"First element, or zero.\"\n  ensures: n >= 1 implies result == a[0]\n  ensures: n == 0 or result == a[0]\n  examples:\n    first_or_zero([7]) == 7\n{\n  if n >= 1 { a[0] } else { 0 }\n}\n",
+    );
+    assert!(ok, "{}", out);
+    assert!(!out.contains("E0407"), "{}", out);
+}

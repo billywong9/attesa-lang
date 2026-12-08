@@ -2494,7 +2494,37 @@ fn gen_val(
 /// Run a function on a few hundred small inputs and collect the contracts it
 /// breaks. Used when the solver cannot decide an obligation: a failing run is
 /// a real counterexample, whatever the solver said.
+/// Whether any contract clause of `f` could be without a value: it reads an
+/// array element, divides, or calls a function.
+fn clauses_can_be_undefined(f: &FnDef) -> bool {
+    fn risky(e: &Expr) -> bool {
+        let mut hit = false;
+        walk(e, &mut |x| match x {
+            Expr::Index(..) => hit = true,
+            Expr::Call(name, ..) if name != "len" && name != "float" => hit = true,
+            Expr::Binary(BinOp::Div, ..) | Expr::Binary(BinOp::Mod, ..) => hit = true,
+            _ => {}
+        });
+        hit
+    }
+    let mut hit = f.requires.iter().chain(&f.ensures).any(|c| risky(&c.expr));
+    if let Some(body) = &f.body {
+        walk(body, &mut |x| {
+            if let Expr::While(w) = x {
+                if w.invariants.iter().any(|c| risky(&c.expr)) {
+                    hit = true;
+                }
+            }
+        });
+    }
+    hit
+}
+
 fn run_tests(ctx: &Ctx, f: &FnDef) -> Vec<TestFailure> {
+    run_tests_up_to(ctx, f, 400)
+}
+
+fn run_tests_up_to(ctx: &Ctx, f: &FnDef, limit: usize) -> Vec<TestFailure> {
     let mut out: Vec<TestFailure> = vec![];
     let combos = 4usize.pow(f.size_params.len().min(3) as u32);
     let mut runs = 0;
@@ -2506,7 +2536,7 @@ fn run_tests(ctx: &Ctx, f: &FnDef) -> Vec<TestFailure> {
             x /= 4;
         }
         for seed in 0..6 {
-            if runs >= 400 || out.len() >= 20 {
+            if runs >= limit || out.len() >= 20 {
                 return out;
             }
             runs += 1;
@@ -2575,6 +2605,28 @@ fn script_for(w: &Work, axioms: &[(String, Vec<String>)]) -> String {
     }
     out.push_str("(pop)\n");
     out
+}
+
+/// The text between the first pair of single quotes, which is where a
+/// "has no value" message names its clause.
+fn quoted(msg: &str) -> String {
+    let mut parts = msg.splitn(2, '\'');
+    parts.next();
+    match parts.next() {
+        Some(rest) => match rest.find("' has no value") {
+            Some(end) => rest[..end].to_string(),
+            None => String::new(),
+        },
+        None => String::new(),
+    }
+}
+
+fn undefined_suggestions() -> Vec<String> {
+    vec![
+        "guard the clause so it is only read when it has a value, for example 'n >= 1 implies ...'"
+            .to_string(),
+        "or add a requires clause that excludes these inputs".to_string(),
+    ]
 }
 
 fn kind_label(kind: &str) -> &'static str {
@@ -2969,6 +3021,9 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 }
             }
             let mut confirmed: Option<bool> = None;
+            // Set when running the function showed that one of its own
+            // contract clauses has no value for some input.
+            let mut undefined = false;
             let mut run_note = String::new();
             let mut ran_out = false;
             if st == "sat" && args.len() == w.params.len() && o.kind == "termination" {
@@ -2986,6 +3041,13 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                         confirmed = Some(true);
                         run_note = msg;
                     }
+                    Err(RunErr::Violation { kind: "contract_undefined", func, msg })
+                        if func == f.name =>
+                    {
+                        confirmed = Some(true);
+                        undefined = true;
+                        run_note = msg;
+                    }
                     Err(RunErr::Other(msg)) => {
                         run_note = format!("could not replay the counterexample: {}", msg);
                     }
@@ -2998,10 +3060,14 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             // usually the same mistake again and is deferred below.
             if confirmed != Some(true) && !refuted && o.kind != "termination" {
                 let found = tests.get_or_insert_with(|| run_tests(&ctx, f));
-                let hit = found.iter().find(|t| {
-                    t.kind == o.kind && (o.kind != "ensures" || t.msg.ends_with(&o.text))
-                });
+                let hit = found
+                    .iter()
+                    .find(|t| {
+                        t.kind == o.kind && (o.kind != "ensures" || t.msg.ends_with(&o.text))
+                    })
+                    .or_else(|| found.iter().find(|t| t.kind == "contract_undefined"));
                 if let Some(t) = hit {
+                    undefined = t.kind == "contract_undefined";
                     confirmed = Some(true);
                     run_note = t.msg.clone();
                     cex = w
@@ -3013,7 +3079,24 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 }
             }
 
-            if confirmed == Some(true) {
+            if confirmed == Some(true) && undefined {
+                let mut d = Diag::new(
+                    "E0407",
+                    "error",
+                    "contract_undefined",
+                    &f.name,
+                    o.line,
+                    run_note.clone(),
+                );
+                d.clause = quoted(&run_note);
+                d.counterexample = cex;
+                d.confirmed = Some(true);
+                d.suggestions = undefined_suggestions();
+                diags.push(d);
+                sum.failed += 1;
+                refuted = true;
+                note("refuted");
+            } else if confirmed == Some(true) {
                 let mut d = Diag::new(
                     "E0401",
                     "error",
@@ -3082,6 +3165,33 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                         "a loop invariant may say too little: after a loop, only its invariants and the failed condition are known".to_string(),
                     );
                 }
+                diags.push(d);
+                sum.failed += 1;
+            }
+        }
+        // A clause can be proven and still have no value for some inputs,
+        // because the prover treats a read outside an array as some unknown
+        // number. Running the function on small inputs catches that.
+        if sum.failed == 0 && !f.is_spec && f.body.is_some() && clauses_can_be_undefined(f) {
+            let found = tests.get_or_insert_with(|| run_tests_up_to(&ctx, f, 48));
+            if let Some(t) = found.iter().find(|t| t.kind == "contract_undefined") {
+                let mut d = Diag::new(
+                    "E0407",
+                    "error",
+                    "contract_undefined",
+                    &f.name,
+                    f.line,
+                    t.msg.clone(),
+                );
+                d.clause = quoted(&t.msg);
+                d.counterexample = w
+                    .params
+                    .iter()
+                    .zip(&t.args)
+                    .map(|((src, _, _), v)| (src.clone(), val_text(v)))
+                    .collect();
+                d.confirmed = Some(true);
+                d.suggestions = undefined_suggestions();
                 diags.push(d);
                 sum.failed += 1;
             }
