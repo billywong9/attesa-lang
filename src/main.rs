@@ -1,6 +1,6 @@
 //! Command line for the Attesa prototype checker.
 //!
-//!   attesa check <file> [--json] [--z3 <path>] [--timeout <ms>]
+//!   attesa check <file> [--json] [--verbose] [--z3 <path>] [--timeout <ms>]
 //!   attesa eval  <file> "<expression>"
 
 mod ast;
@@ -110,6 +110,22 @@ fn print_json(r: &Report) {
         .collect();
     println!("{}", rows.join(",\n"));
     println!("  ],");
+    println!("  \"obligations\": [");
+    let obs: Vec<String> = r
+        .obligations
+        .iter()
+        .map(|o| {
+            format!(
+                "    {{ \"function\": {}, \"kind\": {}, \"clause\": {}, \"status\": {} }}",
+                json_str(&o.function),
+                json_str(o.kind),
+                json_str(&o.clause),
+                json_str(o.status)
+            )
+        })
+        .collect();
+    println!("{}", obs.join(",\n"));
+    println!("  ],");
     println!("  \"diagnostics\": [");
     let ds: Vec<String> = r.diags.iter().map(diag_json).collect();
     println!("{}", ds.join(",\n"));
@@ -117,7 +133,7 @@ fn print_json(r: &Report) {
     println!("}}");
 }
 
-fn print_text(r: &Report) {
+fn print_text(r: &Report, verbose: bool) {
     println!("module {} (level: {})", r.module, level_name(r.level));
     println!();
     for f in &r.fns {
@@ -147,6 +163,11 @@ fn print_text(r: &Report) {
             detail = "not verified because of earlier errors".into();
         }
         println!("  {:<8} {:<24} {}", state, f.name, detail);
+        if verbose {
+            for o in r.obligations.iter().filter(|o| o.function == f.name) {
+                println!("             {:<15} {}", o.status.replace('_', " "), o.clause);
+            }
+        }
     }
     if !r.diags.is_empty() {
         println!();
@@ -204,12 +225,26 @@ fn load(path: &str) -> Result<(String, Module), String> {
 
 fn usage() -> ExitCode {
     eprintln!("usage:");
-    eprintln!("  attesa check <file> [--json] [--z3 <path>] [--timeout <ms>]");
+    eprintln!("  attesa check <file> [--json] [--verbose] [--z3 <path>] [--timeout <ms>]");
     eprintln!("  attesa eval  <file> \"<expression>\"");
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
+    // The interpreter recurses once per call in the program it runs, so it is
+    // given a large stack. A runaway recursion then reaches the interpreter's
+    // own depth limit and is reported, instead of crashing the checker.
+    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(run);
+    match worker.map(|h| h.join()) {
+        Ok(Ok(code)) => code,
+        _ => {
+            eprintln!("error: the checker stopped unexpectedly");
+            ExitCode::from(3)
+        }
+    }
+}
+
+fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
         return usage();
@@ -217,6 +252,7 @@ fn main() -> ExitCode {
     let cmd = args[0].as_str();
     let path = args[1].as_str();
     let mut json = false;
+    let mut verbose = false;
     let mut z3 = std::env::var("ATTESA_Z3").unwrap_or_else(|_| "z3".to_string());
     let mut timeout: u64 = 2000;
     let mut rest: Vec<String> = vec![];
@@ -224,6 +260,7 @@ fn main() -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
+            "--verbose" => verbose = true,
             "--z3" if i + 1 < args.len() => {
                 i += 1;
                 z3 = args[i].clone();
@@ -258,7 +295,7 @@ fn main() -> ExitCode {
             if json {
                 print_json(&report);
             } else {
-                print_text(&report);
+                print_text(&report, verbose);
             }
             if report.errors() == 0 {
                 ExitCode::SUCCESS

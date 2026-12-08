@@ -93,6 +93,9 @@ pub enum Expr {
     Index(Box<Expr>, Box<Expr>, usize),
     /// `name[i][j] = value` followed by the rest of the block.
     AssignIndex(String, Vec<Expr>, Box<Expr>, Box<Expr>, usize),
+    /// `forall i in low..high: condition` (true) or `exists ...` (false).
+    /// The range includes `low` and stops before `high`.
+    Quant(bool, String, Box<Expr>, Box<Expr>, Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +114,11 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Var(_) | Expr::Unit => {}
         Expr::Unary(_, a) | Expr::Field(a, _) => walk(a, f),
         Expr::ArrayLit(items, _) => items.iter().for_each(|a| walk(a, f)),
+        Expr::Quant(_, _, lo, hi, body) => {
+            walk(lo, f);
+            walk(hi, f);
+            walk(body, f);
+        }
         Expr::AssignIndex(_, idxs, v, rest, _) => {
             idxs.iter().for_each(|a| walk(a, f));
             walk(v, f);
@@ -298,6 +306,14 @@ pub fn fmt_expr(e: &Expr) -> String {
             format!("[{}]", a.join(", "))
         }
         Expr::Index(a, i, _) => format!("{}[{}]", fmt_atom(a), fmt_expr(i)),
+        Expr::Quant(fa, v, lo, hi, body) => format!(
+            "{} {} in {}..{}: {}",
+            if *fa { "forall" } else { "exists" },
+            v,
+            fmt_expr(lo),
+            fmt_expr(hi),
+            fmt_expr(body)
+        ),
         Expr::AssignIndex(n, idxs, v, rest, _) => {
             let path: String = idxs.iter().map(|i| format!("[{}]", fmt_expr(i))).collect();
             format!("{}{} = {} {}", n, path, fmt_expr(v), fmt_expr(rest))
@@ -410,6 +426,13 @@ pub fn subst_expr(e: &Expr, map: &HashMap<String, Expr>) -> Expr {
         Expr::Call(n, args, l) => {
             Expr::Call(n.clone(), args.iter().map(|a| subst_expr(a, map)).collect(), *l)
         }
+        Expr::Quant(fa, v, lo, hi, body) => Expr::Quant(
+            *fa,
+            v.clone(),
+            Box::new(subst_expr(lo, map)),
+            Box::new(subst_expr(hi, map)),
+            Box::new(subst_expr(body, map)),
+        ),
         Expr::Unary(op, a) => Expr::Unary(*op, Box::new(subst_expr(a, map))),
         Expr::Binary(op, a, b) => {
             Expr::Binary(*op, Box::new(subst_expr(a, map)), Box::new(subst_expr(b, map)))

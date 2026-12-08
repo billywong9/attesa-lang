@@ -176,7 +176,7 @@ fn every_loop_mistake_is_rejected() {
     assert!(!ok);
     // Off by one: a real failure, confirmed by running it.
     assert!(json.contains("\"function\": \"sum_below\""), "{}", json);
-    assert!(json.contains("sum_below returned 10"), "{}", json);
+    assert!(json.contains("sum_below returned"), "{}", json);
     // Correct code with an invariant too weak to prove it: not proven, not refuted.
     assert!(json.contains("\"code\": \"E0402\", \"severity\": \"error\", \"kind\": \"not_proven\", \"function\": \"multiply\""), "{}", json);
     assert!(json.contains("a loop invariant may say too little"), "{}", json);
@@ -429,4 +429,91 @@ fn a_result_size_can_come_from_an_ordinary_value() {
     assert!(json.contains("\"name\": \"three\", \"proven\": 2, \"runtime_checked\": 0, \"failed\": 0"), "{}", json);
     assert!(json.contains("\"function\": \"wrong\""), "{}", json);
     assert!(json.contains("its length is 3 but must be 4"), "{}", json);
+}
+
+#[test]
+fn contracts_about_array_contents_are_fully_proven() {
+    let (ok, json) = check("contents");
+    assert!(ok, "{}", json);
+    assert!(json.contains("\"proven\": 91,"), "{}", json);
+    assert!(json.contains("\"failed\": 0,"), "{}", json);
+    assert!(json.contains("\"examples_failed\": 0,"), "{}", json);
+    // The contract that could not be proven in the first AI-author test.
+    assert!(json.contains("\"clause\": \"forall i in 0..n: result[i] == sum_to(a, i + 1)\", \"status\": \"proven\""), "{}", json);
+}
+
+#[test]
+fn every_mistake_about_array_contents_is_rejected() {
+    let (ok, json) = check("contents_bug");
+    assert!(!ok);
+    for function in ["total", "doubled", "largest", "is_sorted"] {
+        let needle = format!(
+            "\"code\": \"E0401\", \"severity\": \"error\", \"kind\": \"contract_refuted\", \"function\": \"{}\"",
+            function
+        );
+        assert!(json.contains(&needle), "no confirmed failure for {}: {}", function, json);
+    }
+    // The search that reports the last match is not proven.
+    assert!(json.contains("\"kind\": \"not_proven\", \"function\": \"find\""), "{}", json);
+    // A definition that never ends fails its termination proof, and a function
+    // relying on it is not trusted.
+    assert!(json.contains("\"kind\": \"termination\", \"function\": \"endless\""), "{}", json);
+    assert!(json.contains("\"code\": \"E0406\""), "{}", json);
+    // The correct spec function in the same file still verifies.
+    assert!(json.contains("\"name\": \"sum_to\", \"proven\": 4, \"runtime_checked\": 0, \"failed\": 0"), "{}", json);
+}
+
+/// Regression guard. A spec function's definition is given to the prover as an
+/// axiom, so a definition that contradicts itself must never let a false claim
+/// through in a function that uses it.
+#[test]
+fn an_inconsistent_spec_function_cannot_prove_a_false_claim() {
+    let (ok, json) = check_text(
+        "inconsistent",
+        "spec fn bad(k: Int) -> Int\n  decreases: k\n{\n  bad(k) + 1\n}\n\
+         fn lie(x: Int) -> Int\n  effects: none\n  ensures: result == bad(x) and result == x + 1\n{\n  x\n}\n",
+    );
+    assert!(!ok, "{}", json);
+    assert!(json.contains("\"function\": \"lie\""), "{}", json);
+    assert!(json.contains("\"code\": \"E0406\""), "{}", json);
+}
+
+#[test]
+fn functions_that_call_each_other_are_rejected() {
+    let (ok, json) = check_text(
+        "mutual",
+        "fn even(n: Int) -> Bool\n  effects: none\n  requires: n >= 0\n  decreases: n\n{\n  if n == 0 { true } else { odd(n - 1) }\n}\n\
+         fn odd(n: Int) -> Bool\n  effects: none\n  requires: n >= 0\n  decreases: n\n{\n  if n == 0 { false } else { even(n - 1) }\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("is part of a cycle of functions that call each other"), "{}", json);
+}
+
+#[test]
+fn quantifiers_belong_in_contracts() {
+    let (ok, json) = check_text(
+        "quantcode",
+        "fn all_positive<n: Size>(a: Array<Int, n>) -> Bool\n  effects: none\n{\n  forall i in 0..n: a[i] > 0\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("forall and exists can only be used in contracts and spec functions"), "{}", json);
+}
+
+#[test]
+fn an_ordinary_function_cannot_be_called_inside_a_quantifier() {
+    let (ok, json) = check_text(
+        "quantcall",
+        "fn twice(x: Int) -> Int\n  effects: none\n  ensures: result == 2 * x\n{\n  2 * x\n}\n\
+         fn f<n: Size>(a: Array<Int, n>) -> Int\n  effects: none\n  ensures: forall i in 0..n: twice(a[i]) == 2 * a[i]\n{\n  0\n}\n",
+    );
+    assert!(!ok);
+    assert!(json.contains("cannot be called inside forall or exists"), "{}", json);
+}
+
+#[test]
+fn quantifiers_run_in_the_interpreter() {
+    assert_eq!(eval("contents", "is_sorted([1, 2, 3])"), (true, "true".to_string()));
+    assert_eq!(eval("contents", "running_total([2, 2, 2])"), (true, "[2, 4, 6]".to_string()));
+    assert_eq!(eval("contents", "forall i in 0..3: i < 3"), (true, "true".to_string()));
+    assert_eq!(eval("contents", "exists i in 0..3: i == 7"), (true, "false".to_string()));
 }

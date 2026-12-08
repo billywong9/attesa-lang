@@ -4,7 +4,7 @@ Attesa is a programming language for software that is written mostly by AI and
 reviewed by people. Every function states its contract, its effects and its
 resource use, and the compiler proves the body against them.
 
-This repository holds the **prototype checker**, version 0.6. It covers a small
+This repository holds the **prototype checker**, version 0.7. It covers a small
 subset of the language and exists to test two claims the design depends on:
 
 1. A useful share of contracts can be proven automatically.
@@ -40,7 +40,7 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
     suggestion: or add a requires clause that excludes the failing inputs
 ```
 
-## Language subset in 0.6
+## Language subset in 0.7
 
 | Area | Supported |
 | --- | --- |
@@ -53,7 +53,8 @@ error[E0401] withdraw, line 9: the return type refinement does not hold: withdra
 | Functions | Parameters, a return type, a body of statements ending in a value |
 | Statements | `let`, `var`, assignment, `if` with or without `else`, `while` with `invariant` and `decreases` |
 | Contracts | `intent`, `effects`, `requires`, `ensures`, `ensures(checked)`, `decreases`, `examples` |
-| Spec functions | `spec fn`: callable only from contracts, and transparent to the prover |
+| Spec functions | `spec fn`: callable only from contracts, transparent to the prover, and may be recursive |
+| Quantifiers | `forall i in 0..n: ...` and `exists i in 0..n: ...` in contracts |
 | Recursion | Self-recursion, with termination proven from `decreases` |
 | Effects | Declared effect lists, checked at every call; `extern fn` for effectful primitives |
 | Strictness | `level: strict`, `proven` or `checked`, per module |
@@ -112,6 +113,34 @@ laws and generic bounds, are not implemented.
 
 `examples/linear.atsa` defines vector and matrix operators and a small linear
 model on top of them.
+
+### Contracts about array contents
+
+```
+pub fn running_total<n: Size>(a: Array<Int, n>) -> Array<Int, n>
+  ensures: forall i in 0..n: result[i] == sum_to(a, i + 1)
+```
+
+`forall` and `exists` range over whole numbers, so a contract can say what
+every element of an array holds. Because the ranges are finite they can also
+be run, which keeps such contracts checkable at runtime.
+
+A spec function is a real function to the prover: two calls with equal
+arguments are known to be equal, and its definition is supplied as an axiom
+that unfolds once per application. That is what makes a recursive definition
+such as `sum_to` usable in a loop invariant.
+
+Three guards keep those axioms from proving false claims:
+
+- a function is verified without its own axioms;
+- functions that call each other in a cycle are rejected, since termination is
+  only proven for a function calling itself;
+- if a spec function fails to verify, every function that relies on it is
+  reported as untrusted.
+
+`examples/contents.atsa` has sum, running total, largest element, linear
+search and a sortedness test, each with a complete contract. This closes the
+gap found by the first AI-author test (see `eval/RESULTS.md`).
 
 ### Sized records
 
@@ -192,7 +221,7 @@ specification. It uses a module-specific `TransferResult` type in place of
 ### Strictness levels
 
 - `strict` and `proven`: an unproven obligation fails the build. The two levels
-  behave the same in 0.6, because there is no proof language yet.
+  behave the same in 0.7, because there is no proof language yet.
 - `checked`: an unproven obligation is kept as a runtime check, and the function
   must declare the `abort` effect. A contract with a confirmed counterexample is
   rejected at every level.
@@ -206,7 +235,7 @@ unambiguous:
   the name before them.
 - A function body's `{` starts a new line.
 
-## Not in 0.6
+## Not in 0.7
 
 Type parameters (so no `Option<T>` or `Result<T, E>`); size parameters on sum
 types; general traits; indexing defined by an impl; slices;
@@ -217,7 +246,7 @@ compilation to native code. `eval` is the only way to run a program.
 
 ## Measurements so far
 
-From `scripts/bench.sh` on the fifteen example modules (15 runs each, one machine):
+From `scripts/bench.sh` on the seventeen example modules (15 runs each, one machine):
 
 | Module | Obligations | Proven | Runtime-checked | Failed | Median check time |
 | --- | --- | --- | --- | --- | --- |
@@ -228,13 +257,15 @@ From `scripts/bench.sh` on the fifteen example modules (15 runs each, one machin
 | `loops` | 45 | 45 | 0 | 0 | 24 ms |
 | `vectors` | 83 | 83 | 0 | 0 | 34 ms |
 | `linear` | 64 | 64 | 0 | 0 | 22 ms |
-| `matrix` | 77 | 77 | 0 | 0 | 37 ms |
+| `matrix` | 77 | 77 | 0 | 0 | 40 ms |
+| `contents` | 91 | 91 | 0 | 0 | 37 ms |
 | `effects` | 1 | 1 | 0 | 0 | 11 ms |
 | `bank_bug` (two planted bugs) | 6 | 4 | 0 | 2 | 12 ms |
 | `shapes_bug` (three planted bugs) | 6 | 3 | 0 | 3 | 16 ms |
 | `loops_bug` (four planted bugs) | 23 | 19 | 0 | 4 | 450 ms |
 | `vectors_bug` (six planted bugs) | 70 | 64 | 0 | 6 | 45 ms |
 | `matrix_bug` (five planted bugs) | 52 | 47 | 0 | 5 | 123 ms |
+| `contents_bug` (seven planted bugs) | 39 | 32 | 0 | 7 | 32 ms |
 | `checked` | 9 | 8 | 1 | 0 | 2,017 ms |
 
 What these numbers do and do not show:
@@ -276,21 +307,17 @@ The checker has no Rust dependencies outside the standard library.
 | `src/smt.rs` | Running the solver and reading its answers |
 | `src/interp.rs` | Interpreter for examples and counterexample replay |
 | `src/main.rs` | Command line and output formats |
-| `examples/` | Example modules, including six that are meant to fail |
+| `examples/` | Example modules, including seven that are meant to fail |
 | `tests/` | End-to-end tests over the examples |
 | `docs/guide.md` | A guide to writing Attesa, for an author new to the language |
 | `eval/` | The AI-author test: tasks, harness and results |
 
 ## Next steps
 
-Attesa is meant to be usable for ML work. Sizes in types, operators and sized
-records are in place, so the remaining order is:
-
-1. Type parameters, so `Option`, `Result` and generic containers can be
-   written. This needs the type checker to work from the expected type, so that
-   a bare `None` or `Ok { ... }` knows which type it belongs to.
-2. Calling existing numerical libraries through trusted interop, with shapes
+1. A harder AI-author test: properties of array contents, modules of several
+   functions, and bugs to find in existing code, run with more than one model.
+2. Type parameters, so `Option`, `Result` and generic containers can be
+   written. This needs the type checker to work from the expected type.
+3. Calling existing numerical libraries through trusted interop, with shapes
    proven at the boundary.
-3. A task set for AI models: given the specification and this checker, how often
-   do they produce verified programs?
 4. Incremental checking with cached results per definition.

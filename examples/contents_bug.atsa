@@ -1,0 +1,118 @@
+// Seven mistakes in contracts about array contents that the checker should reject.
+module contents_bug
+  level: proven
+
+spec fn sum_to<n: Size>(a: Array<Int, n>, k: Int) -> Int
+  requires:  0 <= k and k <= n
+  decreases: k
+{
+  if k == 0 { 0 } else { sum_to(a, k - 1) + a[k - 1] }
+}
+
+// Mistake 1: the loop starts at 1, so the first element is left out.
+pub fn total<n: Size>(a: Array<Int, n>) -> Int
+  intent:  "Add up the elements of an array."
+  effects: none
+  ensures: result == sum_to(a, n)
+  examples:
+    total(fill(0, 0)) == 0
+{
+  var sum = 0
+  var i = 1
+  while i < n
+    invariant: 1 <= i
+    decreases: n - i
+  {
+    sum = sum + a[i]
+    i = i + 1
+  }
+  sum
+}
+
+// Mistake 2: the loop stops one short, so the last element is not doubled.
+pub fn doubled<n: Size>(a: Array<Int, n>) -> Array<Int, n>
+  intent:  "Return an array with every element multiplied by two."
+  effects: none
+  ensures: forall i in 0..n: result[i] == 2 * a[i]
+  examples:
+    doubled(fill(0, 0)) == fill(0, 0)
+{
+  var out: Array<Int, n> = a
+  var i = 0
+  while i < n - 1
+    invariant: 0 <= i
+    invariant: forall k in 0..i: out[k] == 2 * a[k]
+    decreases: n - i
+  {
+    out[i] = 2 * a[i]
+    i = i + 1
+  }
+  out
+}
+
+// Mistake 3: the first element is returned whether or not it is the largest.
+pub fn largest<n: Size>(a: Array<Int, n>) -> Int
+  intent:   "Return the largest element of a non-empty array."
+  effects:  none
+  requires: n > 0
+  ensures:  forall i in 0..n: a[i] <= result
+  ensures:  exists i in 0..n: a[i] == result
+  examples:
+    largest([9, 3]) == 9
+{
+  a[0]
+}
+
+// Mistake 4: the search does not stop, so it reports the last match, not the first.
+pub fn find<n: Size>(a: Array<Int, n>, wanted: Int) -> Int
+  intent:  "Return the first position holding a value, or -1 if it is absent."
+  effects: none
+  ensures: -1 <= result and result < n
+  ensures: result >= 0 implies a[result] == wanted
+  ensures: result >= 0 implies forall i in 0..result: a[i] != wanted
+  examples:
+    find([4, 7, 5], 7) == 1
+{
+  var at = -1
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: -1 <= at and at < i
+    invariant: at >= 0 implies a[at] == wanted
+    decreases: n - i
+  {
+    if a[i] == wanted {
+      at = i
+    }
+    i = i + 1
+  }
+  at
+}
+
+// Mistake 5: only the first pair of elements is compared.
+pub fn is_sorted<n: Size>(a: Array<Int, n>) -> Bool
+  intent:  "Say whether the elements never decrease from one to the next."
+  effects: none
+  ensures: result == (forall i in 0..n - 1: a[i] <= a[i + 1])
+  examples:
+    is_sorted([1, 2])
+{
+  if n < 2 { true } else { a[0] <= a[1] }
+}
+
+// Mistake 6: this definition never ends, so it defines nothing.
+spec fn endless(k: Int) -> Int
+  decreases: k
+{
+  endless(k) + 1
+}
+
+// Mistake 7: this would be "proven" if the definition above were believed,
+// since that definition implies anything at all.
+pub fn exploit() -> Int
+  intent:  "Return one."
+  effects: none
+  ensures: endless(0) == endless(0) and result == 1
+{
+  0
+}

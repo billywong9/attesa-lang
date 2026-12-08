@@ -816,6 +816,20 @@ impl<'a> Parser<'a> {
                     let body = self.block()?;
                     Ok(Expr::While(Box::new(WhileLoop { cond, invariants, decreases, body, line })))
                 }
+                "forall" | "exists"
+                    if matches!(self.peek_at(1), Tok::Ident(_))
+                        && matches!(self.peek_at(2), Tok::Ident(k) if k == "in") =>
+                {
+                    self.next();
+                    let var = self.ident()?;
+                    self.next(); // 'in'
+                    let lo = self.add()?;
+                    self.expect_sym("..")?;
+                    let hi = self.add()?;
+                    self.expect_sym(":")?;
+                    let body = self.expr()?;
+                    Ok(Expr::Quant(id == "forall", var, Box::new(lo), Box::new(hi), Box::new(body)))
+                }
                 "match" => {
                     self.next();
                     let subject = self.subject()?;

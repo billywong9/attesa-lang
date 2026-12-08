@@ -68,8 +68,19 @@ pub struct FnSummary {
     pub skipped: bool,
 }
 
+/// One thing the checker had to establish, and how it turned out.
+#[derive(Debug, Clone)]
+pub struct ObRecord {
+    pub function: String,
+    pub kind: &'static str,
+    pub clause: String,
+    /// proven, runtime_checked, refuted, not_proven or deferred
+    pub status: &'static str,
+}
+
 pub struct Report {
     pub module: String,
+    pub obligations: Vec<ObRecord>,
     pub level: Level,
     pub diags: Vec<Diag>,
     pub fns: Vec<FnSummary>,
@@ -342,6 +353,15 @@ fn infer_m(
     ctx: &Ctx,
 ) -> Result<Ty, String> {
     Ok(match e {
+        Expr::Quant(_, v, lo, hi, body) => {
+            unused_name(tenv, v)?;
+            want(&infer(lo, tenv, ctx)?, &Ty::Int, "the start of a range")?;
+            want(&infer(hi, tenv, ctx)?, &Ty::Int, "the end of a range")?;
+            let mut env2 = tenv.clone();
+            env2.insert(v.clone(), Ty::Int);
+            want(&infer(body, &env2, ctx)?, &Ty::Bool, "the condition of forall or exists")?;
+            Ty::Bool
+        }
         Expr::Float(_) => Ty::Float,
         Expr::ArrayLit(items, _) => {
             let first = match items.first() {
@@ -930,6 +950,22 @@ fn typecheck_fn(f: &FnDef, ctx: &Ctx) -> Result<(), String> {
         if has_loop(b) {
             return Err("a spec function cannot contain a loop".into());
         }
+        let mut bad: Option<String> = None;
+        walk(b, &mut |x| {
+            if let Expr::Call(n, _, _) = x {
+                let builtin = n == "len" || n == "fill" || n == "float";
+                let is_spec = ctx.fns.get(n).map(|g| g.is_spec).unwrap_or(false);
+                if !builtin && !is_spec && bad.is_none() {
+                    bad = Some(n.clone());
+                }
+            }
+        });
+        if let Some(n) = bad {
+            return Err(format!(
+                "a spec function can only call other spec functions, and '{}' is not one",
+                n
+            ));
+        }
     }
     if f.name == "len" || f.name == "fill" || f.name == "float" {
         return Err(format!("'{}' is a built-in function and cannot be redefined", f.name));
@@ -1031,6 +1067,11 @@ struct Sym<'a, 'b> {
     var_decl: HashMap<String, Ty>,
     /// Counter for naming bound variables in quantified formulas.
     qcount: usize,
+    /// Bound variables of the forall/exists being translated, innermost last.
+    binders: Vec<String>,
+    /// Set while writing a spec function's defining axiom.
+    axiom_mode: bool,
+    quantifier_reported: bool,
 }
 
 const MAX_CONTRACT_DEPTH: usize = 3;
@@ -1039,6 +1080,34 @@ impl<'a, 'b> Sym<'a, 'b> {
     fn fresh(&mut self, ty: &Ty) -> String {
         let s = sort(self.ctx, ty);
         self.fresh_sort(&s)
+    }
+
+    /// Give a computed value a name of its own, defined by an equation.
+    /// This keeps terms small, and it puts the value among the terms the
+    /// prover knows about, which is what lets a forall or exists be
+    /// instantiated at it.
+    fn name_value(&mut self, term: &str, ty: &Ty) -> String {
+        let compound = term.starts_with('(');
+        if !compound || self.axiom_mode || !self.binders.is_empty() || *ty == Ty::Unit {
+            return term.to_string();
+        }
+        let c = self.fresh(ty);
+        self.add_fact(format!("(= {} {})", c, term));
+        c
+    }
+
+    /// Record something the prover may use from here on. Inside a forall or
+    /// exists it holds for every value of the bound variables.
+    fn add_fact(&mut self, f: String) {
+        if self.axiom_mode {
+            return;
+        }
+        if self.binders.is_empty() {
+            self.facts.push(f);
+        } else {
+            let bs: Vec<String> = self.binders.iter().map(|b| format!("({} Int)", b)).collect();
+            self.facts.push(format!("(forall ({}) {})", bs.join(" "), f));
+        }
     }
 
     fn fresh_sort(&mut self, sort_text: &str) -> String {
@@ -1439,8 +1508,9 @@ impl<'a, 'b> Sym<'a, 'b> {
                         }
                     }
                 }
+                let named = self.name_value(&tv, &ty);
                 let mut env2 = env.clone();
-                env2.insert(n.clone(), (tv, ty));
+                env2.insert(n.clone(), (named, ty));
                 self.exec(rest, &env2, pc, spec, depth)
             }
             Expr::Assign(n, v, rest, line) => {
@@ -1453,8 +1523,9 @@ impl<'a, 'b> Sym<'a, 'b> {
                         }
                     }
                 }
+                let named = self.name_value(&tv, &ty);
                 let mut env2 = env.clone();
-                env2.insert(n.clone(), (tv, ty));
+                env2.insert(n.clone(), (named, ty));
                 self.exec(rest, &env2, pc, spec, depth)
             }
             Expr::AssignIndex(n, idxs, v, rest, line) => {
@@ -1473,8 +1544,9 @@ impl<'a, 'b> Sym<'a, 'b> {
                         }
                     }
                 }
+                let named = self.name_value(&new_t, &ty);
                 let mut env2 = env.clone();
-                env2.insert(n.clone(), (new_t, ty));
+                env2.insert(n.clone(), (named, ty));
                 self.exec(rest, &env2, pc, spec, depth)
             }
             Expr::Seq(first, rest) => {
@@ -1498,7 +1570,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                     let b = enve.get(k).map(|x| x.0.clone()).unwrap_or_else(|| cur_t.clone());
                     if a != b {
                         let m = self.fresh(ty);
-                        self.facts.push(format!("(= {} (ite {} {} {}))", m, tc, a, b));
+                        self.add_fact(format!("(= {} (ite {} {} {}))", m, tc, a, b));
                         merged.insert(k.clone(), (m, ty.clone()));
                     } else if a != *cur_t {
                         merged.insert(k.clone(), (a, ty.clone()));
@@ -1596,7 +1668,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
                 let tcx = self.sym(&w.cond, &env_x, "true", true, depth);
                 after.push(format!("(not {})", tcx));
-                self.facts.push(format!("(=> {} {})", pc, and_all(&after)));
+                self.add_fact(format!("(=> {} {})", pc, and_all(&after)));
                 ("unit".into(), env_x)
             }
             _ => (self.sym_value(e, env, pc, spec, depth), env.clone()),
@@ -1615,6 +1687,46 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
             }
             Expr::Bool(b) => b.to_string(),
+            Expr::Quant(forall, v, lo, hi, body) => {
+                if !spec && !self.cur.is_spec && !self.quantifier_reported {
+                    self.quantifier_reported = true;
+                    let cur = self.cur;
+                    self.errors.push(Diag::new(
+                        "E0304",
+                        "error",
+                        "quantifier_outside_contract",
+                        &cur.name,
+                        cur.line,
+                        "forall and exists can only be used in contracts and spec functions".into(),
+                    ));
+                }
+                let tl = self.sym(lo, env, pc, true, depth);
+                let th = self.sym(hi, env, pc, true, depth);
+                self.qcount += 1;
+                let q = format!("q{}", self.qcount);
+                let mut env2 = env.clone();
+                env2.insert(v.clone(), (q.clone(), Ty::Int));
+                self.binders.push(q.clone());
+                let tb = self.sym(body, &env2, pc, true, depth);
+                self.binders.pop();
+                if *forall {
+                    format!(
+                        "(forall (({q} Int)) (=> (and (<= {lo} {q}) (< {q} {hi})) {b}))",
+                        q = q,
+                        lo = tl,
+                        hi = th,
+                        b = tb
+                    )
+                } else {
+                    format!(
+                        "(exists (({q} Int)) (and (<= {lo} {q}) (< {q} {hi}) {b}))",
+                        q = q,
+                        lo = tl,
+                        hi = th,
+                        b = tb
+                    )
+                }
+            }
             Expr::Float(x) => float_lit(ctx, *x),
             Expr::ArrayLit(items, _) => {
                 let terms: Vec<String> =
@@ -1909,8 +2021,39 @@ impl<'a, 'b> Sym<'a, 'b> {
             None => return "0".into(),
         };
         let ret = ctx.base(&callee.ret);
-        let r = self.fresh(&ret);
-        if depth > MAX_CONTRACT_DEPTH {
+        let r = if callee.is_spec {
+            // A spec function is a function to the prover too, so two calls
+            // with equal arguments are known to be equal. Inside its own
+            // defining axiom a recursive call uses a second name, which stops
+            // the definition being unfolded without end.
+            let own = self.axiom_mode && name == self.cur.name;
+            let fname = format!("sf_{}{}", name, if own { "_0" } else { "" });
+            if argt.is_empty() {
+                fname
+            } else {
+                format!("({} {})", fname, argt.join(" "))
+            }
+        } else {
+            if !self.binders.is_empty() && !self.quantifier_reported {
+                self.quantifier_reported = true;
+                let cur = self.cur;
+                let mut d = Diag::new(
+                    "E0304",
+                    "error",
+                    "call_inside_quantifier",
+                    &cur.name,
+                    line,
+                    format!(
+                        "'{}' is an ordinary function, so it cannot be called inside forall or exists",
+                        name
+                    ),
+                );
+                d.suggestions.push(format!("make '{}' a spec fn", name));
+                self.errors.push(d);
+            }
+            self.fresh(&ret)
+        };
+        if self.axiom_mode || depth > MAX_CONTRACT_DEPTH {
             // Deep inside nested contracts: treat the call as opaque.
             return r;
         }
@@ -2032,19 +2175,162 @@ impl<'a, 'b> Sym<'a, 'b> {
         for c in &callee.ensures {
             post.push(self.sym(&c.expr, &cenv, "true", true, depth + 1));
         }
-        // A spec function is transparent: callers may use its definition.
-        if let (true, Some(body)) = (callee.is_spec, &callee.body) {
-            let bt = self.sym(body, &cenv, "true", true, depth + 1);
-            post.push(format!("(= {} {})", r, bt));
-        }
         let post = and_all(&post);
-        if post != "true" {
+        // A spec function's definition and contract reach the prover as axioms
+        // (see spec_axioms). The exception is a recursive call while the
+        // function itself is being verified: there its contract is assumed for
+        // the smaller arguments, which the termination proof justifies.
+        let by_axiom = callee.is_spec && name != self.cur.name;
+        if post != "true" && !by_axiom {
             let mut guard = vec![pc.to_string()];
             guard.extend(pre.into_iter().map(|(_, t)| t));
-            self.facts.push(format!("(=> {} {})", and_all(&guard), post));
+            self.add_fact(format!("(=> {} {})", and_all(&guard), post));
         }
         r
     }
+}
+
+/// Declarations and axioms that tell the prover what a spec function is.
+///
+/// Three axioms, each triggered by an application of the function:
+/// its definition, with recursive calls going to a second name; that the two
+/// names agree; and its contract. One application therefore unfolds the
+/// definition exactly once.
+fn spec_axioms<'a>(f: &'a FnDef, ctx: &Ctx<'a>) -> (Vec<String>, Vec<String>) {
+    let mut s = Sym {
+        ctx,
+        cur: f,
+        penv: Env::new(),
+        fresh: 0,
+        decls: vec![],
+        facts: vec![],
+        obls: vec![],
+        errors: vec![],
+        termination_reported: false,
+        var_decl: HashMap::new(),
+        qcount: 0,
+        binders: vec![],
+        axiom_mode: true,
+        quantifier_reported: true,
+    };
+    let mut env = Env::new();
+    let mut bound = vec![];
+    let mut sorts = vec![];
+    let mut args = vec![];
+    for (p, ty) in &f.params {
+        let b = format!("b_{}", p);
+        let so = sort(ctx, ty);
+        bound.push(format!("({} {})", b, so));
+        sorts.push(so);
+        args.push(b.clone());
+        env.insert(p.clone(), (b, ctx.base(ty)));
+    }
+    for top_only in [true, false] {
+        for (p, ty) in &f.params {
+            let t = env[p].0.clone();
+            s.bind_sizes(ty, &t, &f.size_params, &mut env, top_only);
+        }
+    }
+    let app = |suffix: &str| {
+        if args.is_empty() {
+            format!("sf_{}{}", f.name, suffix)
+        } else {
+            format!("(sf_{}{} {})", f.name, suffix, args.join(" "))
+        }
+    };
+    let mut pre = vec![];
+    for (p, ty) in &f.params {
+        let t = env[p].0.clone();
+        for (_, x) in s.wf(ty, &t, &env, 0) {
+            pre.push(x);
+        }
+    }
+    for c in &f.requires {
+        pre.push(s.sym(&c.expr, &env, "true", true, 0));
+    }
+    let pre = and_all(&pre);
+    let ret_sort = sort(ctx, &f.ret);
+    let mut decls = vec![
+        format!("(declare-fun sf_{} ({}) {})", f.name, sorts.join(" "), ret_sort),
+        format!("(declare-fun sf_{}_0 ({}) {})", f.name, sorts.join(" "), ret_sort),
+    ];
+    let quant = |inner: String| {
+        if bound.is_empty() {
+            inner
+        } else {
+            format!("(forall ({}) (! {} :pattern ({})))", bound.join(" "), inner, app(""))
+        }
+    };
+    let mut axioms = vec![quant(format!("(= {} {})", app(""), app("_0")))];
+    if let Some(body) = &f.body {
+        let bt = s.sym(body, &env, "true", true, 0);
+        axioms.push(quant(format!("(=> {} (= {} {}))", pre, app(""), bt)));
+    }
+    let mut renv = env.clone();
+    renv.insert("result".into(), (app(""), ctx.base(&f.ret)));
+    let mut post: Vec<String> =
+        s.wf(&f.ret, &app(""), &env, 0).into_iter().map(|(_, t)| t).collect();
+    for c in &f.ensures {
+        post.push(s.sym(&c.expr, &renv, "true", true, 0));
+    }
+    let post = and_all(&post);
+    if post != "true" {
+        axioms.push(quant(format!("(=> {} {})", pre, post)));
+    }
+    decls.extend(s.decls);
+    (decls, axioms)
+}
+
+/// Functions that take part in a cycle of calls through other functions.
+/// Termination is only proven for a function calling itself, so such a cycle
+/// could hide a definition that never ends.
+fn mutual_recursion(m: &Module) -> Vec<&FnDef> {
+    let mut calls: HashMap<&str, Vec<String>> = HashMap::new();
+    for f in &m.fns {
+        let mut out = vec![];
+        let mut note = |e: &Expr| {
+            walk(e, &mut |x| {
+                if let Expr::Call(n, _, _) = x {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+            })
+        };
+        if let Some(b) = &f.body {
+            note(b);
+        }
+        for c in f.requires.iter().chain(f.ensures.iter()) {
+            note(&c.expr);
+        }
+        calls.insert(f.name.as_str(), out);
+    }
+    let reaches = |from: &str, to: &str| -> bool {
+        let mut seen: Vec<String> = vec![];
+        let mut stack: Vec<String> = calls.get(from).cloned().unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            if n == to {
+                return true;
+            }
+            if seen.contains(&n) {
+                continue;
+            }
+            if let Some(next) = calls.get(n.as_str()) {
+                stack.extend(next.iter().cloned());
+            }
+            seen.push(n);
+        }
+        false
+    };
+    m.fns
+        .iter()
+        .filter(|f| {
+            calls
+                .get(f.name.as_str())
+                .map(|cs| cs.iter().any(|c| c != &f.name && reaches(c, &f.name)))
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> {
@@ -2060,6 +2346,9 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
         termination_reported: false,
         var_decl: HashMap::new(),
         qcount: 0,
+        binders: vec![],
+        axiom_mode: false,
+        quantifier_reported: false,
     };
     let mut params = vec![];
     let mut assumptions = vec![];
@@ -2089,7 +2378,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
     let body = f.body.as_ref().expect("generate is only called for functions with a body");
     let body_t = s.sym(body, &penv, "true", false, 0);
     s.decls.push(format!("(declare-const res_ {})", sort(ctx, &f.ret)));
-    s.facts.push(format!("(= res_ {})", body_t));
+    s.add_fact(format!("(= res_ {})", body_t));
     for (txt, goal) in s.wf(&f.ret, "res_", &penv, 0) {
         s.oblige("return_refinement", format!("the result: {}", txt), f.line, "true", goal);
     }
@@ -2246,9 +2535,18 @@ fn run_tests(ctx: &Ctx, f: &FnDef) -> Vec<TestFailure> {
     out
 }
 
-fn script_for(w: &Work) -> String {
+fn script_for(w: &Work, axioms: &[(String, Vec<String>)]) -> String {
     let mut out = String::new();
     out.push_str("(push)\n");
+    // Every spec function's axioms except this function's own: a function is
+    // verified without assuming its own definition is sound.
+    for (name, list) in axioms {
+        if name != &w.f.name {
+            for a in list {
+                out.push_str(&format!("(assert {})\n", a));
+            }
+        }
+    }
     for d in &w.decls {
         out.push_str(d);
         out.push('\n');
@@ -2393,7 +2691,22 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             }
         }
     }
-    let types_ok = diags.is_empty();
+    for f in mutual_recursion(m) {
+        let mut d = Diag::new(
+            "E0404",
+            "error",
+            "termination",
+            &f.name,
+            f.line,
+            format!(
+                "'{}' is part of a cycle of functions that call each other, which is not supported",
+                f.name
+            ),
+        );
+        d.suggestions.push("merge the functions into one that calls itself".into());
+        diags.push(d);
+    }
+    let types_ok = !diags.iter().any(|d| d.kind == "type_error");
 
     let mut summaries: Vec<FnSummary> = vec![];
     let mut works: Vec<Work> = vec![];
@@ -2451,6 +2764,15 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
     }
 
     let _ = &order;
+    let mut axioms: Vec<(String, Vec<String>)> = vec![];
+    let mut axiom_decls: Vec<String> = vec![];
+    for f in &m.fns {
+        if f.is_spec && typed_ok.get(&f.name) == Some(&true) {
+            let (d, a) = spec_axioms(f, &ctx);
+            axiom_decls.extend(d);
+            axioms.push((f.name.clone(), a));
+        }
+    }
     let mut script = format!("(set-option :timeout {})\n", timeout_ms);
     // Without model-based instantiation the solver answers "unknown" at once
     // when a quantified obligation does not follow, instead of searching until
@@ -2465,8 +2787,12 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
         script.push_str(d);
         script.push('\n');
     }
+    for d in &axiom_decls {
+        script.push_str(d);
+        script.push('\n');
+    }
     for w in &works {
-        script.push_str(&script_for(w));
+        script.push_str(&script_for(w, &axioms));
     }
     if std::env::var("ATTESA_DUMP_SMT").is_ok() {
         eprintln!("{}", script);
@@ -2505,6 +2831,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             }
         }
     }
+    let mut records: Vec<ObRecord> = vec![];
     let mut cursor = 0;
     let take = |cursor: &mut usize| -> Option<S> {
         let it = items.get(*cursor).cloned();
@@ -2553,8 +2880,17 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
         for o in &w.obls {
             let st = status(&take(&mut cursor));
             let values = if w.params.is_empty() { None } else { take(&mut cursor) };
+            let mut note = |status: &'static str| {
+                records.push(ObRecord {
+                    function: f.name.clone(),
+                    kind: o.kind,
+                    clause: o.text.clone(),
+                    status,
+                })
+            };
             if protocol_error {
                 sum.failed += 1;
+                note("not_proven");
                 continue;
             }
             if st != "sat" && st != "unsat" && st != "unknown" && st != "timeout" {
@@ -2567,6 +2903,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                     format!("unexpected answer from the solver: {}", st),
                 ));
                 sum.failed += 1;
+                note("not_proven");
                 continue;
             }
             if o.marked_checked && m.level != Level::Checked {
@@ -2586,10 +2923,12 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 d.suggestions.push("or move the module to level: checked".into());
                 diags.push(d);
                 sum.failed += 1;
+                note("not_proven");
                 continue;
             }
             if st == "unsat" {
                 sum.proven += 1;
+                note("proven");
                 if o.marked_checked {
                     let mut d = Diag::new(
                         "I0602",
@@ -2690,9 +3029,11 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 diags.push(d);
                 sum.failed += 1;
                 refuted = true;
+                note("refuted");
             } else if m.level == Level::Checked && o.downgradable {
                 sum.checked += 1;
                 needs_abort = true;
+                note("runtime_checked");
                 let mut d = Diag::new(
                     "I0601",
                     "info",
@@ -2706,7 +3047,9 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
             } else if refuted && o.kind != "termination" {
                 // Most likely the same mistake seen from further downstream.
                 sum.deferred += 1;
+                note("deferred");
             } else {
+                note("not_proven");
                 let why = if ran_out {
                     "running it on the inputs below did not finish within the step limit"
                 } else if st == "sat" && o.kind == "termination" {
@@ -2789,6 +3132,78 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
         }
     }
 
+    // A spec function's definition is handed to the prover as an axiom. If
+    // the function did not verify, that axiom cannot be trusted, and nor can
+    // any proof in a function that uses it.
+    let failed_specs: Vec<String> = m
+        .fns
+        .iter()
+        .filter(|f| f.is_spec)
+        .filter(|f| {
+            typed_ok.get(&f.name) != Some(&true)
+                || diags.iter().any(|d| d.severity == "error" && d.function == f.name)
+        })
+        .map(|f| f.name.clone())
+        .collect();
+    if !failed_specs.is_empty() {
+        let mut direct: HashMap<String, Vec<String>> = HashMap::new();
+        for f in &m.fns {
+            let mut out: Vec<String> = vec![];
+            let mut note = |e: &Expr| {
+                walk(e, &mut |x| {
+                    if let Expr::Call(n, _, _) = x {
+                        if !out.contains(n) {
+                            out.push(n.clone());
+                        }
+                    }
+                })
+            };
+            if let Some(b) = &f.body {
+                note(b);
+            }
+            for c in f.requires.iter().chain(f.ensures.iter()) {
+                note(&c.expr);
+            }
+            direct.insert(f.name.clone(), out);
+        }
+        for f in &m.fns {
+            if failed_specs.contains(&f.name) {
+                continue;
+            }
+            let mut seen: Vec<String> = vec![];
+            let mut stack: Vec<String> = direct.get(&f.name).cloned().unwrap_or_default();
+            let mut culprit: Option<String> = None;
+            while let Some(n) = stack.pop() {
+                if seen.contains(&n) {
+                    continue;
+                }
+                if failed_specs.contains(&n) {
+                    culprit = Some(n);
+                    break;
+                }
+                if let Some(next) = direct.get(&n) {
+                    stack.extend(next.iter().cloned());
+                }
+                seen.push(n);
+            }
+            if let Some(bad) = culprit {
+                let mut d = Diag::new(
+                    "E0406",
+                    "error",
+                    "depends_on_failed_spec",
+                    &f.name,
+                    f.line,
+                    format!(
+                        "'{}' relies on the spec function '{}', which did not verify, so nothing proven here can be trusted",
+                        f.name, bad
+                    ),
+                );
+                d.suggestions.push(format!("fix '{}' first", bad));
+                diags.push(d);
+            }
+        }
+    }
+
     for sum in summaries.iter_mut() {
         sum.errors =
             diags.iter().filter(|d| d.severity == "error" && d.function == sum.name).count();
@@ -2796,6 +3211,7 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
 
     Report {
         module: m.name.clone(),
+        obligations: records,
         level: m.level,
         diags,
         fns: summaries,

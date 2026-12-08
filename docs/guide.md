@@ -1,4 +1,4 @@
-# Writing Attesa: a guide to the prototype (version 0.6)
+# Writing Attesa: a guide to the prototype (version 0.7)
 
 Attesa is a language in which every function states a contract and a checker
 proves the body against it. This guide covers what the prototype checker
@@ -8,6 +8,7 @@ accepts. It is complete: anything not described here is not in the language.
 
 ```
 attesa check file.atsa            # verify a module
+attesa check file.atsa --verbose  # also list everything that was proven
 attesa eval  file.atsa "f(1, 2)"  # run an expression
 ```
 
@@ -183,8 +184,11 @@ pub fn name<n: Size>(param: Type, other: Type) -> ReturnType
 
 ### Other kinds of function
 
-- `spec fn` is a function used only inside contracts. Unlike an ordinary
-  function, the checker can see inside it. It must have no effects and no loops.
+- `spec fn` is a function used only inside contracts: it cannot be called
+  from ordinary code. Unlike an ordinary function, the checker can see inside
+  it, so it is the way to give a contract a vocabulary of its own. It must have
+  no effects and no loops, and may call only other spec functions. It may call
+  itself, with a `decreases` clause.
 - `extern fn` has a contract and no body. It stands for something outside the
   language, and its contract is taken on trust.
 
@@ -242,6 +246,22 @@ Operators, from loosest to tightest:
 There is no `&&`, `||` or `!`. Built-in functions are `len`, `fill` and
 `float` (which converts an `Int` to an `F64`).
 
+### `forall` and `exists`
+
+```
+forall i in 0..n: a[i] >= 0
+exists i in 0..n: a[i] == wanted
+```
+
+- The range starts at the first number and stops before the second, so
+  `0..n` covers every index of an array of length `n`.
+- They are allowed only in contracts (`requires`, `ensures`, `invariant`,
+  `where`) and in spec functions.
+- The condition runs as far to the right as it can. Wrap the whole thing in
+  parentheses to use it inside a larger condition:
+  `result == (forall i in 0..n: a[i] > 0)`.
+- Inside one, only spec functions and the built-ins can be called.
+
 ### Rules that differ from other languages
 
 - **A name cannot be reused** while it is in scope. A `let`, a `var` or a
@@ -297,6 +317,59 @@ while i < n
 - The usual invariant for a counting loop bounds the counter, as in
   `0 <= i and i <= n`, and relates the running result to the counter.
 
+### Contracts about what an array holds
+
+To say what every element of a result is, use `forall` in the `ensures`, and
+carry the same statement through the loop as an invariant, with the loop
+counter as the upper end of the range:
+
+```
+spec fn sum_to<n: Size>(a: Array<Int, n>, k: Int) -> Int
+  requires:  0 <= k and k <= n
+  decreases: k
+{
+  if k == 0 { 0 } else { sum_to(a, k - 1) + a[k - 1] }
+}
+
+pub fn running_total<n: Size>(a: Array<Int, n>) -> Array<Int, n>
+  effects: none
+  ensures: forall i in 0..n: result[i] == sum_to(a, i + 1)
+{
+  var out: Array<Int, n> = a
+  var sum = 0
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    invariant: sum == sum_to(a, i)
+    invariant: forall k in 0..i: out[k] == sum_to(a, k + 1)
+    decreases: n - i
+  {
+    sum = sum + a[i]
+    out[i] = sum
+    i = i + 1
+  }
+  out
+}
+```
+
+- The invariant covers the elements done so far, `0..i`. When the loop ends,
+  `i == n` turns it into the `ensures`.
+- If a proof needs to know that elements the loop has not reached yet are
+  unchanged, say so in a second invariant, such as
+  `forall k in i..n: out[k] == 0`.
+- A recursive spec function such as `sum_to` gives a name to a quantity the
+  contract needs. The checker unfolds its definition one step wherever it is
+  applied, which is what a step of a loop needs.
+
+### Nested loops
+
+An inner loop sits inside the body of an outer one. Variables the inner loop
+does not assign, including the outer counter, keep what is known about them,
+so the inner loop does not repeat the outer loop's invariants. A `var`
+declared with a sized type, including an alias such as `Matrix<m, n>`, keeps
+its shape through both loops, and `a[i][j]` is in range whenever `i < m` and
+`j < n`.
+
 ### Declared types on variables
 
 A `var` declared with a type keeps that type for good:
@@ -318,9 +391,17 @@ about a float result.
 
 ### Arithmetic limits
 
-Proofs involving multiplication of two variables sometimes fail even when the
-claim is true. Stating the relationship in the simplest form, for example
-`product == done * b`, usually works.
+Sums, comparisons and multiplication by a constant are always handled.
+Multiplying two variables usually works too, including identities such as
+`2 * total == i * (i - 1)`, but is not guaranteed. If such a proof fails,
+state the relationship in its simplest form, for example
+`product == done * b`. There is no need to add helper variables in advance.
+
+### Names
+
+A name bound by a pattern inside a contract clause belongs to that clause
+only. It is not in scope in the body or in other clauses, so it can be used
+again there.
 
 ## 7. Diagnostics
 
@@ -329,10 +410,12 @@ claim is true. Stating the relationship in the simplest form, for example
 | `E0101` | Syntax error | Check the layout rules in section 5 |
 | `E0201` | Type error | Read the message; it names the mismatch |
 | `E0301` | An effect is used but not declared | Declare it, or remove the call |
+| `E0303`, `E0304` | A spec function or quantifier used in ordinary code, or an ordinary function called inside a quantifier | Keep them in contracts; make the function a `spec fn` |
 | `E0401` | A contract is false, with a confirmed counterexample | The code or the contract is wrong for those inputs |
 | `E0402` | A contract could not be proven | It may be true but need a stronger invariant or `requires`, or it may be false |
 | `E0403` | No input satisfies the `requires` | Relax it |
-| `E0404` | Termination not proven, or no `decreases` | Add or correct the measure |
+| `E0404` | Termination not proven, no `decreases`, or functions that call each other | Add or correct the measure |
+| `E0406` | The function relies on a spec function that did not verify | Fix that spec function first |
 | `E0501` | An example evaluates to false or breaks a contract | Fix the example or the function |
 | `W0701`, `W0702` | Missing `intent` or `examples` on a public function | Optional |
 
@@ -350,5 +433,4 @@ A contract with a confirmed counterexample fails at every level.
 
 Strings; `for` loops; `return`, `break` and `continue`; tuples; closures;
 type parameters such as `Option<T>`; methods; mutually recursive functions;
-recursive types; quantifiers such as "for all" in contracts; converting an
-`F64` to an `Int`.
+recursive types; converting an `F64` to an `Int`.

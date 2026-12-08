@@ -270,7 +270,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             return Err(RunErr::Other("step limit reached".into()));
         }
         self.fuel -= 1;
-        if self.depth > 2000 {
+        if self.depth > 1000 {
             return Err(RunErr::Other("recursion too deep".into()));
         }
         if args.len() != f.params.len() {
@@ -541,6 +541,26 @@ impl<'a, 'b> Interp<'a, 'b> {
         let ctx = self.ctx;
         Ok(match e {
             Expr::Int(n) => Val::Int(*n),
+            Expr::Quant(forall, v, lo, hi, body) => {
+                let lo = self.int(lo, env, cur)?;
+                let hi = self.int(hi, env, cur)?;
+                if hi - lo > 100_000 {
+                    return Err(RunErr::Other("range too large for the interpreter".into()));
+                }
+                let mut env2 = env.clone();
+                let mut answer = *forall;
+                let mut i = lo;
+                while i < hi {
+                    env2.insert(v.clone(), Val::Int(i));
+                    let holds = self.boolean(body, &env2, cur)?;
+                    if holds != *forall {
+                        answer = !*forall;
+                        break;
+                    }
+                    i += 1;
+                }
+                Val::Bool(answer)
+            }
             Expr::Float(x) => Val::Float(*x),
             Expr::Bool(b) => Val::Bool(*b),
             Expr::ArrayLit(items, _) => {
