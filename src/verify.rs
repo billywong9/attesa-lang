@@ -1320,6 +1320,8 @@ struct Sym<'a, 'b> {
     /// Set while writing a spec function's defining axiom.
     axiom_mode: bool,
     quantifier_reported: bool,
+    /// The contract clause of the current function being evaluated, if any.
+    wd: Option<String>,
 }
 
 const MAX_CONTRACT_DEPTH: usize = 3;
@@ -1641,6 +1643,35 @@ impl<'a, 'b> Sym<'a, 'b> {
         out
     }
 
+    /// While one of the function's own contract clauses is being evaluated,
+    /// records that a read inside it must have a value: an index in range, a
+    /// divisor that is not zero, a spec function called within its
+    /// precondition. Inside a quantifier the claim covers every value of the
+    /// bound variables, whose ranges are already part of `pc`.
+    fn oblige_defined(&mut self, what: String, line: usize, pc: &str, goal: String, depth: usize) {
+        let clause = match (&self.wd, depth) {
+            (Some(c), 0) => c.clone(),
+            _ => return,
+        };
+        let text = format!("{}, in {}", what, clause);
+        if self.binders.is_empty() {
+            self.oblige("clause_defined", text, line, pc, goal);
+        } else {
+            let bs: Vec<String> = self.binders.iter().map(|b| format!("({} Int)", b)).collect();
+            let closed = format!("(forall ({}) (=> {} {}))", bs.join(" "), pc, goal);
+            self.oblige("clause_defined", text, line, "true", closed);
+        }
+    }
+
+    /// Evaluate one of the function's own contract clauses, also requiring
+    /// that everything it reads has a value.
+    fn sym_clause(&mut self, what: &str, c: &Clause, env: &Env, pc: &str, depth: usize) -> String {
+        let saved = self.wd.replace(format!("the {} clause '{}'", what, c.text));
+        let t = self.sym(&c.expr, env, pc, true, depth);
+        self.wd = saved;
+        t
+    }
+
     fn oblige(&mut self, kind: &'static str, text: String, line: usize, pc: &str, goal: String) {
         self.obls.push(Obligation {
             kind,
@@ -1840,7 +1871,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                 }
                 // 1. Every invariant holds when the loop is first reached.
                 for inv in &w.invariants {
-                    let goal = self.sym(&inv.expr, env, pc, true, depth);
+                    let goal = self.sym_clause("invariant", inv, env, pc, depth);
                     self.oblige(
                         "loop_invariant",
                         format!("{} (when the loop starts)", inv.text),
@@ -1863,7 +1894,7 @@ impl<'a, 'b> Sym<'a, 'b> {
                 let (_, mut env_b) = self.exec(&w.body, &env_h, &pc_body, false, depth);
                 env_b.retain(|k, _| env.contains_key(k));
                 for inv in &w.invariants {
-                    let goal = self.sym(&inv.expr, &env_b, &pc_body, true, depth);
+                    let goal = self.sym_clause("invariant", inv, &env_b, &pc_body, depth);
                     self.oblige(
                         "loop_invariant",
                         format!("{} (after each pass of the loop)", inv.text),
@@ -1954,7 +1985,9 @@ impl<'a, 'b> Sym<'a, 'b> {
                 let mut env2 = env.clone();
                 env2.insert(v.clone(), (q.clone(), Ty::Int));
                 self.binders.push(q.clone());
-                let tb = self.sym(body, &env2, pc, true, depth);
+                // The body is only ever read for values inside the range.
+                let in_range = format!("(and (<= {} {}) (< {} {}))", tl, q, q, th);
+                let tb = self.sym(body, &env2, &and2(pc, &in_range), true, depth);
                 self.binders.pop();
                 if *forall {
                     format!(
@@ -2005,6 +2038,14 @@ impl<'a, 'b> Sym<'a, 'b> {
                         *line,
                         pc,
                         format!("(and (<= 0 {i}) (< {i} (len_{s} {a})))", i = ti, s = s, a = ta),
+                    );
+                } else {
+                    self.oblige_defined(
+                        format!("index {} is within {}", fmt_expr(i), fmt_expr(a)),
+                        *line,
+                        pc,
+                        format!("(and (<= 0 {i}) (< {i} (len_{s} {a})))", i = ti, s = s, a = ta),
+                        depth,
                     );
                 }
                 format!("(select (data_{} {}) {})", s, ta, ti)
@@ -2095,6 +2136,15 @@ impl<'a, 'b> Sym<'a, 'b> {
                                         line,
                                         pc,
                                         format!("(not (= {} 0))", tb),
+                                    );
+                                } else {
+                                    let line = self.cur.line;
+                                    self.oblige_defined(
+                                        format!("{} is not zero", fmt_expr(b)),
+                                        line,
+                                        pc,
+                                        format!("(not (= {} 0))", tb),
+                                        depth,
                                     );
                                 }
                                 let f = if *op == BinOp::Div { "div" } else { "mod" };
@@ -2333,6 +2383,17 @@ impl<'a, 'b> Sym<'a, 'b> {
             let t = self.sym(&c.expr, &cenv, "true", true, depth + 1);
             pre.push((c.text.clone(), t));
         }
+        if spec && callee.is_spec {
+            for (txt, term) in &pre {
+                self.oblige_defined(
+                    format!("{} requires {}", bare_name(name), txt),
+                    line,
+                    pc,
+                    term.clone(),
+                    depth,
+                );
+            }
+        }
         if !spec && callee.is_spec && !self.cur.is_spec {
             let cur = self.cur;
             let mut d = Diag::new(
@@ -2468,6 +2529,7 @@ fn spec_axioms<'a>(f: &'a FnDef, ctx: &Ctx<'a>) -> (Vec<String>, Vec<String>) {
         binders: vec![],
         axiom_mode: true,
         quantifier_reported: true,
+        wd: None,
     };
     let mut env = Env::new();
     let mut bound = vec![];
@@ -2605,6 +2667,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
         binders: vec![],
         axiom_mode: false,
         quantifier_reported: false,
+        wd: None,
     };
     let mut params = vec![];
     let mut assumptions = vec![];
@@ -2628,7 +2691,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
         }
     }
     for c in &f.requires {
-        let t = s.sym(&c.expr, &penv, "true", true, 0);
+        let t = s.sym_clause("requires", c, &penv, "true", 0);
         assumptions.push(t);
     }
     let body = f.body.as_ref().expect("generate is only called for functions with a body");
@@ -2641,7 +2704,7 @@ fn generate<'a>(f: &'a FnDef, ctx: &Ctx<'a>, diags: &mut Vec<Diag>) -> Work<'a> 
     let mut renv = penv.clone();
     renv.insert("result".into(), ("res_".into(), ctx.base(&f.ret)));
     for c in &f.ensures {
-        let goal = s.sym(&c.expr, &renv, "true", true, 0);
+        let goal = s.sym_clause("ensures", c, &renv, "true", 0);
         let nfacts = s.facts.len();
         s.obls.push(Obligation {
             kind: "ensures",
@@ -2750,34 +2813,6 @@ fn gen_val(
 /// Run a function on a few hundred small inputs and collect the contracts it
 /// breaks. Used when the solver cannot decide an obligation: a failing run is
 /// a real counterexample, whatever the solver said.
-/// Whether any contract clause of `f` could be without a value: it reads an
-/// array element, divides, or calls a function.
-fn clauses_can_be_undefined(f: &FnDef) -> bool {
-    fn risky(e: &Expr) -> bool {
-        let mut hit = false;
-        walk(e, &mut |x| match x {
-            Expr::Index(..) => hit = true,
-            Expr::Call(name, ..) if name != "len" && name != "float" && name != "ieee_eq" => {
-                hit = true
-            }
-            Expr::Binary(BinOp::Div, ..) | Expr::Binary(BinOp::Mod, ..) => hit = true,
-            _ => {}
-        });
-        hit
-    }
-    let mut hit = f.requires.iter().chain(&f.ensures).any(|c| risky(&c.expr));
-    if let Some(body) = &f.body {
-        walk(body, &mut |x| {
-            if let Expr::While(w) = x {
-                if w.invariants.iter().any(|c| risky(&c.expr)) {
-                    hit = true;
-                }
-            }
-        });
-    }
-    hit
-}
-
 fn run_tests(ctx: &Ctx, f: &FnDef) -> Vec<TestFailure> {
     run_tests_up_to(ctx, f, 400)
 }
@@ -2897,6 +2932,7 @@ fn kind_label(kind: &str) -> &'static str {
         "field_refinement" => "condition on a constructed value",
         "loop_invariant" => "loop invariant",
         "index_in_range" => "index bound",
+        "clause_defined" => "requirement that a contract clause has a value",
         "termination" => "termination",
         _ => "obligation",
     }
@@ -3350,10 +3386,20 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                 d.counterexample = cex;
                 d.confirmed = Some(true);
                 d.suggestions = undefined_suggestions();
-                diags.push(d);
-                sum.failed += 1;
+                // The same clause can fail two obligations: that it has a
+                // value, and that it holds. Report it once.
+                let seen = diags.iter().any(|x| {
+                    x.code == "E0407" && x.function == d.function && x.message == d.message
+                });
+                if seen {
+                    sum.deferred += 1;
+                    note("deferred");
+                } else {
+                    diags.push(d);
+                    sum.failed += 1;
+                    note("refuted");
+                }
                 refuted = true;
-                note("refuted");
             } else if confirmed == Some(true) {
                 let mut d = Diag::new(
                     "E0401",
@@ -3423,33 +3469,6 @@ pub fn check_module(m: &Module, z3: &str, timeout_ms: u64) -> Report {
                         "a loop invariant may say too little: after a loop, only its invariants and the failed condition are known".to_string(),
                     );
                 }
-                diags.push(d);
-                sum.failed += 1;
-            }
-        }
-        // A clause can be proven and still have no value for some inputs,
-        // because the prover treats a read outside an array as some unknown
-        // number. Running the function on small inputs catches that.
-        if sum.failed == 0 && !f.is_spec && f.body.is_some() && clauses_can_be_undefined(f) {
-            let found = tests.get_or_insert_with(|| run_tests_up_to(&ctx, f, 48));
-            if let Some(t) = found.iter().find(|t| t.kind == "contract_undefined") {
-                let mut d = Diag::new(
-                    "E0407",
-                    "error",
-                    "contract_undefined",
-                    &f.name,
-                    f.line,
-                    t.msg.clone(),
-                );
-                d.clause = quoted(&t.msg);
-                d.counterexample = w
-                    .params
-                    .iter()
-                    .zip(&t.args)
-                    .map(|((src, _, _), v)| (src.clone(), val_text(v)))
-                    .collect();
-                d.confirmed = Some(true);
-                d.suggestions = undefined_suggestions();
                 diags.push(d);
                 sum.failed += 1;
             }

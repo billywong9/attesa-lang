@@ -484,7 +484,7 @@ fn a_result_size_can_come_from_an_ordinary_value() {
 fn contracts_about_array_contents_are_fully_proven() {
     let (ok, json) = check("contents");
     assert!(ok, "{}", json);
-    assert!(json.contains("\"proven\": 91,"), "{}", json);
+    assert!(json.contains("\"proven\": 154,"), "{}", json);
     assert!(json.contains("\"failed\": 0,"), "{}", json);
     assert!(json.contains("\"examples_failed\": 0,"), "{}", json);
     // The contract that could not be proven in the first AI-author test.
@@ -669,5 +669,33 @@ fn a_generic_body_must_work_for_any_type() {
 fn expected_types_settle_a_bare_variant() {
     let src = "module t\ntype Option<T> =\n  | Some { value: T }\n  | None\nfn h<T>(x: Int) -> Option<T>\n{\n  None\n}\nfn pick(c: Bool) -> Int\n{\n  let a: Option<Bool> = h(1)\n  let o = if c { None } else { Some { value: 2 } }\n  var p: Option<Int> = None\n  p = o\n  match p {\n    Some { value } => value,\n    None => 0,\n  }\n}\n";
     let (ok, out) = check_text("expected", src);
+    assert!(ok, "{}", out);
+}
+
+#[test]
+fn every_read_in_a_contract_is_proven_to_have_a_value() {
+    let (ok, out) = check("undefined_proof_bug");
+    assert!(!ok, "{}", out);
+    for f in ["big", "grid", "pairs", "wit", "m", "dz"] {
+        let row = format!("\"name\": \"{}\", \"proven\"", f);
+        let at = out.find(&row).unwrap_or_else(|| panic!("{} missing: {}", f, out));
+        let line = &out[at..out[at..].find('\n').map(|i| at + i).unwrap_or(out.len())];
+        assert!(!line.contains("\"failed\": 0"), "{} was accepted: {}", f, line);
+    }
+    // Guarded reads are accepted.
+    let row = "\"name\": \"ok\", \"proven\"";
+    let at = out.find(row).expect("ok missing");
+    let line = &out[at..out[at..].find('\n').map(|i| at + i).unwrap_or(out.len())];
+    assert!(line.contains("\"failed\": 0"), "{}", line);
+    // Found by proof, not by trying small inputs.
+    assert!(out.contains("index 1000 is outside an array of length 1000"), "{}", out);
+    assert_eq!(out.matches("\"code\": \"E0407\"").count(), 6, "{}", out);
+}
+
+#[test]
+fn preconditions_are_a_set_not_a_sequence() {
+    // The first clause has a value only because of the second.
+    let src = "module t\npub fn head<n: Size>(a: Array<Int, n>) -> Int\n  intent: \"The first element, which must be positive.\"\n  requires: a[0] > 0\n  requires: n >= 1\n  ensures: result > 0\n  examples:\n    head([3]) == 3\n{\n  a[0]\n}\n";
+    let (ok, out) = check_text("reqset", src);
     assert!(ok, "{}", out);
 }

@@ -1,0 +1,61 @@
+module undefined_proof_bug
+// Contract clauses that read something with no value. Six must be rejected,
+// including one that only fails for an array of 1000 elements, which no
+// amount of testing on small inputs would find. The function `ok` guards
+// every read and must be accepted.
+type Option<T> =
+  | Some { value: T }
+  | None
+
+fn big<n: Size>(a: Array<Int, n>) -> Int
+  ensures: n == 1000 implies a[1000] == a[1000]
+{
+  0
+}
+
+fn grid(n: Int) -> Array<Array<Int, n>, n>
+  requires: n >= 0
+  ensures: forall i in 0..n: result[i][n] == 0 or true
+{
+  fill(n, fill(n, 0))
+}
+
+fn pairs<n: Size>(a: Array<Int, n>) -> Bool
+  ensures: forall i in 0..n: forall j in 0..i + 2: a[j] <= a[i] or true
+{
+  true
+}
+
+fn wit<n: Size>(a: Array<Int, n>) -> Bool
+  ensures: (exists i in 0..n + 1: a[i] == 0) or true
+{
+  true
+}
+
+fn m<n: Size>(a: Array<Int, n>, o: Option<Int>) -> Bool
+  ensures: match o {
+             Some { value } => a[value] == a[value],
+             None => true,
+           }
+{
+  true
+}
+
+fn ok<n: Size>(a: Array<Int, n>, o: Option<Int>, d: Int) -> Bool
+  requires: d != 0 implies 10 / d >= 0 or true
+  ensures: match o {
+             Some { value } => 0 <= value and value < n implies a[value] == a[value],
+             None => true,
+           }
+  ensures: forall i in 0..n: forall j in 0..i: a[j] <= a[i] or true
+  ensures: (exists i in 0..n: a[i] == 0) or true
+  ensures: n > 0 and a[0] == 1 or n == 0 or a[0] != 1
+{
+  true
+}
+
+fn dz(d: Int) -> Bool
+  ensures: 10 / d == 10 / d
+{
+  true
+}

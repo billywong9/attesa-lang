@@ -433,7 +433,10 @@ A contract clause must have a value for every input the function accepts. A
 clause that reads outside an array, divides by zero or calls a spec function
 outside its `requires` is reported as `E0407`, with an input that shows it.
 Guard such a clause with `implies`, `and` or `or`, which read their right
-side only when the left side leaves the answer open:
+side only when the left side leaves the answer open. `if` and `match` guard
+their branches the same way, and a quantifier's range guards its body, so
+`forall i in 0..n: a[i] >= 0` needs no guard. One `requires` clause may rely
+on another, in either order.
 
 ```
 ensures:   n >= 2 implies result[0] == a[n - 1]

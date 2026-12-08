@@ -319,14 +319,30 @@ impl<'a, 'b> Interp<'a, 'b> {
                 });
             }
         }
+        // The preconditions are one set, not a sequence: a clause may rely
+        // on another to have a value, whichever is written first. So a
+        // clause that is false is the caller's fault even if an earlier one
+        // could not be evaluated on these arguments.
+        let mut undefined = None;
         for c in &f.requires {
-            if !self.clause(&c.expr, &env, name, "requires", &c.text)? {
-                return Err(RunErr::Violation {
-                    kind: "call_requires",
-                    func: caller.to_string(),
-                    msg: format!("{} requires {}", name, c.text),
-                });
+            match self.clause(&c.expr, &env, name, "requires", &c.text) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(RunErr::Violation {
+                        kind: "call_requires",
+                        func: caller.to_string(),
+                        msg: format!("{} requires {}", name, c.text),
+                    });
+                }
+                Err(e) => {
+                    if undefined.is_none() {
+                        undefined = Some(e);
+                    }
+                }
             }
+        }
+        if let Some(e) = undefined {
+            return Err(e);
         }
         let body = match &f.body {
             Some(b) => b,

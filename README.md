@@ -237,13 +237,17 @@ for arrays, where the solver often answers "unknown" for a false claim.
 ### Clauses that have no value
 
 A contract clause such as `ensures: a[0] == result` has no value when `a` is
-empty. The solver treats a read outside an array as some unknown number, so it
-can even prove such a clause (`a[0] == a[0]`). The checker therefore also runs
-each function whose clauses index, divide or call a function on a few dozen
-small inputs, and reports a clause that cannot be evaluated as `E0407`. This is
-testing, not proof: a clause that loses its value only on large or unusual
-inputs is not caught. A proof obligation for every such read is the complete
-answer and is not built yet.
+empty. The solver treats a read outside an array as some unknown number, so
+left alone it could even prove such a clause (`a[0] == a[0]`). The checker
+therefore raises a proof obligation for every read inside a function's own
+`requires`, `ensures` and `invariant` clauses: an index must be in range, a
+divisor must not be zero, and a spec function must be called within its
+`requires`. `and`, `or`, `implies`, `if` and `match` guard what follows them,
+and a quantifier's range guards its body.
+
+A read that can fail is reported as `E0407` with an input that shows it. The
+`requires` clauses of a function are treated as one set: a clause may rely on
+another, whichever is written first.
 
 ### Loops
 
@@ -315,23 +319,24 @@ From `scripts/bench.sh` on the seventeen example modules (15 runs each, one mach
 | `bank` | 17 | 17 | 0 | 0 | 14 ms |
 | `math` | 27 | 27 | 0 | 0 | 19 ms |
 | `transfer` | 18 | 18 | 0 | 0 | 17 ms |
-| `shapes` | 10 | 10 | 0 | 0 | 16 ms |
+| `shapes` | 12 | 12 | 0 | 0 | 16 ms |
 | `loops` | 45 | 45 | 0 | 0 | 24 ms |
 | `vectors` | 83 | 83 | 0 | 0 | 34 ms |
 | `linear` | 64 | 64 | 0 | 0 | 22 ms |
 | `matrix` | 77 | 77 | 0 | 0 | 40 ms |
-| `contents` | 91 | 91 | 0 | 0 | 37 ms |
+| `contents` | 154 | 154 | 0 | 0 | 55 ms |
 | `effects` | 1 | 1 | 0 | 0 | 11 ms |
 | `bank_bug` (two planted bugs) | 6 | 4 | 0 | 2 | 12 ms |
-| `shapes_bug` (three planted bugs) | 6 | 3 | 0 | 3 | 16 ms |
+| `shapes_bug` (three planted bugs) | 7 | 4 | 0 | 3 | 14 ms |
 | `loops_bug` (four planted bugs) | 23 | 19 | 0 | 4 | 450 ms |
 | `vectors_bug` (six planted bugs) | 70 | 64 | 0 | 6 | 45 ms |
 | `matrix_bug` (five planted bugs) | 52 | 47 | 0 | 5 | 123 ms |
-| `contents_bug` (seven planted bugs) | 39 | 32 | 0 | 7 | 32 ms |
-| `generics` | 47 | 47 | 0 | 0 | 32 ms |
-| `generics_bug` (five planted bugs) | 16 | 11 | 0 | 5 | 19 ms |
-| `undefined_bug` (four clauses with no value) | 27 | 23 | 0 | 4 | 18 ms |
-| `guide_patterns` | 78 | 78 | 0 | 0 | 35 ms |
+| `contents_bug` (seven planted bugs) | 55 | 48 | 0 | 7 | 38 ms |
+| `generics` | 69 | 69 | 0 | 0 | 37 ms |
+| `generics_bug` (five planted bugs) | 18 | 13 | 0 | 5 | 21 ms |
+| `undefined_bug` (four clauses with no value) | 32 | 28 | 0 | 4 | 24 ms |
+| `undefined_proof_bug` (six clauses with no value) | 30 | 24 | 0 | 6 | 20 ms |
+| `guide_patterns` | 115 | 115 | 0 | 0 | 46 ms |
 | `checked` | 9 | 8 | 1 | 0 | 2,017 ms |
 
 What these numbers do and do not show:
@@ -374,7 +379,7 @@ The checker has no Rust dependencies outside the standard library.
 | `src/smt.rs` | Running the solver and reading its answers |
 | `src/interp.rs` | Interpreter for examples and counterexample replay |
 | `src/main.rs` | Command line and output formats |
-| `examples/` | Example modules, including nine that are meant to fail |
+| `examples/` | Example modules, including ten that are meant to fail |
 | `tests/` | End-to-end tests over the examples |
 | `docs/guide.md` | A guide to writing Attesa, for an author new to the language |
 | `eval/` | The AI-author test: tasks, harness and results |
@@ -384,8 +389,6 @@ The checker has no Rust dependencies outside the standard library.
 1. A third AI-author test, once the harness keeps reference solutions out of
    the authors' reach and records their commands independently. See
    `eval/RESULTS-hard.md`.
-2. A proof obligation for every array read inside a contract, replacing the
-   testing that E0407 relies on today.
-3. Calling existing numerical libraries through trusted interop, with shapes
+2. Calling existing numerical libraries through trusted interop, with shapes
    proven at the boundary.
-4. Incremental checking with cached results per definition.
+3. Incremental checking with cached results per definition.
