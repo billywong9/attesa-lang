@@ -1,0 +1,21 @@
+module task
+// HEADER-BEGIN
+type Money = Int where self >= 0
+
+type Account = {
+  id: Int,
+  balance: Money,
+}
+
+pub fn deposit(account: Account, amount: Int) -> Account
+// HEADER-END
+  intent:   "Pay a positive amount into an account."
+  effects:  none
+  requires: amount > 0
+  ensures:  result.id == account.id
+  ensures:  result.balance == account.balance + amount
+  examples:
+    deposit(Account { id: 1, balance: 10 }, 5) == Account { id: 1, balance: 15 }
+{
+  account with { balance: account.balance + amount }
+}

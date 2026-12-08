@@ -1,0 +1,16 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+
+pub fn triangle(n: Natural) -> Natural
+  intent:  "Return 1 + 2 + ... + n."
+  effects: none
+  ensures: 2 * result == n * (n + 1)
+  examples:
+    triangle(4) == 10
+    triangle(0) == 0
+// HEADER-END
+  decreases: n
+{
+  if n == 0 { 0 } else { n + triangle(n - 1) }
+}

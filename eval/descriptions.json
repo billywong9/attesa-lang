@@ -1,0 +1,6 @@
+{
+  "22-abs-diff": "Write `abs_diff`, which returns how far apart two whole numbers are. You are given only the signature. Write the contract yourself: it should tell a caller everything they can rely on about the result.",
+  "23-days-in-month": "Write `days_in_month`, which returns the number of days in a month of the Gregorian calendar. Months are numbered 1 (January) to 12 (December). You are given only the signature. Write the contract yourself. Calling the function with a month outside 1 to 12 must be an error that the contract rules out.",
+  "24-deposit": "Write `deposit`, which pays an amount into an account and returns the updated account. The types and the signature are given. Write the contract yourself. The amount must be positive: the contract must rule out zero and negative amounts. A caller should be able to rely on the new balance and on the account's identity being unchanged.",
+  "25-running-total": "Write `running_total`. Element i of the result is the sum of elements 0 to i of the input, so [1, 2, 3] gives [1, 3, 6]. You are given only the signature. Add whatever contract clauses you think are useful and provable."
+}

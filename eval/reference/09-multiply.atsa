@@ -1,0 +1,25 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+
+pub fn multiply(a: Natural, b: Int) -> Int
+  intent:  "Multiply two numbers using only addition, by adding b to a running total a times."
+  effects: none
+  ensures: result == a * b
+  examples:
+    multiply(4, 6) == 24
+    multiply(3, -2) == -6
+// HEADER-END
+{
+  var product = 0
+  var done = 0
+  while done < a
+    invariant: 0 <= done and done <= a
+    invariant: product == done * b
+    decreases: a - done
+  {
+    product = product + b
+    done = done + 1
+  }
+  product
+}

@@ -1,0 +1,25 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+type Positive = Int where self > 0
+
+pub fn quotient(n: Natural, d: Positive) -> Natural
+  intent:  "Divide n by d using only subtraction, discarding the remainder."
+  effects: none
+  ensures: result * d <= n and n < (result + 1) * d
+  examples:
+    quotient(17, 5) == 3
+    quotient(4, 5) == 0
+// HEADER-END
+{
+  var q: Natural = 0
+  var rest: Natural = n
+  while rest >= d
+    invariant: n == q * d + rest
+    decreases: rest
+  {
+    rest = rest - d
+    q = q + 1
+  }
+  q
+}

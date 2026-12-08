@@ -1,0 +1,25 @@
+module task
+// HEADER-BEGIN
+pub fn sum_range(low: Int, high: Int) -> Int
+  intent:   "Add the whole numbers from low up to, but not including, high."
+  effects:  none
+  requires: low <= high
+  ensures:  2 * result == (high - low) * (low + high - 1)
+  examples:
+    sum_range(3, 6) == 12
+    sum_range(-2, 3) == 0
+    sum_range(5, 5) == 0
+// HEADER-END
+{
+  var total = 0
+  var i = low
+  while i < high
+    invariant: low <= i and i <= high
+    invariant: 2 * total == (i - low) * (low + i - 1)
+    decreases: high - i
+  {
+    total = total + i
+    i = i + 1
+  }
+  total
+}

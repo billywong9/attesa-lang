@@ -1,0 +1,354 @@
+# Writing Attesa: a guide to the prototype (version 0.6)
+
+Attesa is a language in which every function states a contract and a checker
+proves the body against it. This guide covers what the prototype checker
+accepts. It is complete: anything not described here is not in the language.
+
+## 1. Running the checker
+
+```
+attesa check file.atsa            # verify a module
+attesa eval  file.atsa "f(1, 2)"  # run an expression
+```
+
+`check` prints one line per function (`proven`, `checked` or `FAILED`), then
+any diagnostics, then `OK` or `FAILED`. A diagnostic names the clause that
+failed and, where it can, shows a counterexample: inputs for which the
+function really does break its contract.
+
+## 2. A complete module
+
+```
+module bank
+  level: proven
+
+type Money = Int where self >= 0
+
+type Account = {
+  id: Int,
+  balance: Money,
+}
+
+type Outcome =
+  | Paid { account: Account }
+  | Refused { shortfall: Money }
+
+pub fn withdraw(account: Account, amount: Money) -> Outcome
+  intent:  "Take an amount from an account, or say how much is missing."
+  effects: none
+  ensures: match result {
+             Paid { account: after } => after.balance == account.balance - amount,
+             Refused { shortfall } => shortfall == amount - account.balance,
+           }
+  examples:
+    withdraw(Account { id: 1, balance: 50 }, 20) == Paid { account: Account { id: 1, balance: 30 } }
+{
+  if amount <= account.balance {
+    Paid { account: account with { balance: account.balance - amount } }
+  } else {
+    Refused { shortfall: amount - account.balance }
+  }
+}
+```
+
+A file is: an optional `module name` line, an optional `level:` line, then
+type definitions and functions in any order. Comments start with `//`.
+
+## 3. Types
+
+| Type | Written | Notes |
+| --- | --- | --- |
+| Whole number | `Int` | Unbounded. Literals: `0`, `42`, `1_000` |
+| Truth value | `Bool` | `true`, `false` |
+| Floating point | `F64` | Literals need digits on both sides of the point: `0.0`, `2.5` |
+| Array | `Array<T>` or `Array<T, n>` | `n` is the length, any whole-number expression |
+
+### Refinement types
+
+```
+type Natural = Int where self >= 0
+type Percent = Int where 0 <= self and self <= 100
+```
+
+A refinement narrows a type with a condition on `self`. Wherever a value is
+used as a `Percent`, the checker proves the condition. Wherever a `Percent`
+is received, the condition may be relied on.
+
+### Records
+
+```
+type Range = {
+  low: Int,
+  high: Int,
+} where self.low <= self.high
+```
+
+- Build one with `Range { low: 1, high: 5 }`. Every field must be given.
+- Read a field with `r.low`.
+- Make a changed copy with `r with { high: 9 }`.
+- The optional `where` condition must hold for every value of the type.
+
+### Sum types and `match`
+
+```
+type Shape =
+  | Square { side: Natural }
+  | Rectangle { width: Natural, height: Natural }
+  | Dot
+```
+
+- A sum type starts with `|`. Type and variant names start with a capital letter.
+- Build a variant with `Square { side: 3 }`, or just `Dot` if it has no fields.
+- Take one apart with `match`, which must cover every variant:
+
+```
+match s {
+  Square { side } => side * side,
+  Rectangle { width: w, height: h } => w * h,
+  Dot => 0,
+}
+```
+
+A pattern names the fields it wants. `side` binds the field to the name
+`side`; `width: w` binds the field `width` to the name `w`. `_` matches any
+remaining variants. Arms are separated by commas.
+
+### Arrays and sizes
+
+```
+type Vector<n: Size> = Array<F64, n>
+type Matrix<m: Size, n: Size> = Array<Vector<n>, m>   // m rows of n numbers
+```
+
+- A literal is `[1, 2, 3]`. It cannot be empty: use `fill(0, value)`.
+- `fill(count, value)` makes an array of `count` copies. `count` must be
+  proven not negative.
+- `len(a)` is the length. `a[i]` reads an element, and `a[i][j]` an element of
+  an array of arrays.
+- Every index must be proven to be in range, `0 <= i` and `i < len(a)`.
+- `Array<Int, 3>` and `Array<Int, 4>` are different types. A length can be any
+  whole-number expression, and lengths are compared as numbers, so
+  `Array<Int, n + 1>` and `Array<Int, 1 + n>` are the same.
+
+A function can take **size parameters**:
+
+```
+pub fn add<n: Size>(a: Vector<n>, b: Vector<n>) -> Vector<n>
+```
+
+- A size parameter is not passed. Its value is the length of the matching
+  argument, so each one must be the length of some array parameter.
+- Inside the function a size parameter is an ordinary `Int` that is known to
+  equal that length. Use it in loops and contracts: `while i < n`.
+- A return type can also use the ordinary parameters as sizes:
+  `fn zeros(n: Int) -> Array<Int, n>`.
+
+A record can take size parameters too. Each must be the length of an array
+field or be equated to a field by the record's condition:
+
+```
+type Table<n: Size> = {
+  count: Int,
+  values: Array<Int, n>,
+} where self.count == n
+```
+
+## 4. Functions
+
+```
+pub fn name<n: Size>(param: Type, other: Type) -> ReturnType
+  intent:    "One sentence saying what it is for."
+  effects:   none
+  requires:  condition the caller must establish
+  ensures:   condition that holds afterwards, using result
+  decreases: whole-number measure that shrinks on each recursive call
+  examples:
+    name(1, 2) == 3
+    name(0, 0) == 0
+{
+  body
+}
+```
+
+- All clauses are optional and may come in any order. `requires` and
+  `ensures` may each appear several times.
+- `pub` marks a public function. A public function without `intent` or
+  `examples` gets a warning, which does not fail the check.
+- In `ensures`, `result` is the returned value.
+- `examples` is a list of conditions, each run when the module is checked.
+- There is no `return`. The value of a function is the last expression in its
+  body.
+- Put the opening `{` of the body on a line of its own.
+- Parameters cannot be changed.
+
+### Other kinds of function
+
+- `spec fn` is a function used only inside contracts. Unlike an ordinary
+  function, the checker can see inside it. It must have no effects and no loops.
+- `extern fn` has a contract and no body. It stands for something outside the
+  language, and its contract is taken on trust.
+
+### How calls are checked
+
+An ordinary function is a closed box to its callers. At a call, the checker
+proves the callee's `requires` and parameter types, and afterwards knows only
+the callee's `ensures` and return type. It does **not** look at the callee's
+body. If a caller needs a fact about a result, the callee's contract has to
+state it.
+
+### Recursion
+
+A function may call itself if it has a `decreases` clause. The checker proves
+the measure is not negative and is smaller at each recursive call. Two
+functions that call each other are not supported.
+
+### Effects
+
+`effects: none` (the default) means the function touches nothing outside
+itself. Otherwise list effects: `effects: [io.sensor, time.now]`. A function
+may only call functions whose effects it also declares.
+
+## 5. Statements and expressions
+
+A body, and any `{ ... }` block, is a sequence of statements followed by an
+optional final expression, which is the block's value.
+
+| Form | Meaning |
+| --- | --- |
+| `let x = e` | Name a value. It never changes. |
+| `let x: Natural = e` | The same, proving `e` fits the type. |
+| `var x = e` | A variable that can be assigned. |
+| `var x: Natural = e` | A variable that always holds a `Natural` (see section 6). |
+| `x = e` | Assign a variable. |
+| `a[i] = e`, `a[i][j] = e` | Assign one element of an array variable. |
+| `if c { ... }` | Statement form: no value, `else` optional. |
+| `if c { a } else { b }` | Expression form: both branches give a value. `else if` is allowed. |
+| `while c ... { ... }` | Loop (see section 6). |
+| `match e { ... }` | See section 3. |
+
+Operators, from loosest to tightest:
+
+| Operators | Notes |
+| --- | --- |
+| `implies` | `a implies b` is true unless `a` is true and `b` is false |
+| `or` | |
+| `and` | |
+| `not` | |
+| `==` `!=` `<` `<=` `>` `>=` | Not chained: write `0 <= i and i < n` |
+| `+` `-` | |
+| `*` `/` `%` | On `Int`, `/` rounds down for a positive divisor and `%` is never negative. The divisor must be proven non-zero. |
+| unary `-` | |
+
+There is no `&&`, `||` or `!`. Built-in functions are `len`, `fill` and
+`float` (which converts an `Int` to an `F64`).
+
+### Rules that differ from other languages
+
+- **A name cannot be reused** while it is in scope. A `let`, a `var` or a
+  pattern cannot take the name of a parameter or of an earlier local.
+- **Only a `var` can be assigned.**
+- **An expression used for its value cannot assign** a variable declared
+  outside it. Assign in a statement instead.
+- **Statements are separated by line breaks**, with no semicolons.
+- **A call's `(`, an index's `[` and a record literal's `{` must be on the same
+  line as the name before them.**
+- **In the condition of `if` or `while`, or the subject of `match`, wrap a
+  record literal in parentheses.**
+- `Int` and `F64` cannot be mixed. Use `float(i)`.
+- `==` works on numbers, booleans, records, arrays and sum types. The one
+  exception is a sum type that holds floats or arrays.
+
+## 6. What the checker proves, and how to help it
+
+For each function the checker proves:
+
+- every `ensures`, and that the result fits the return type;
+- at each call, the callee's `requires` and parameter types;
+- every refinement, wherever a value is given a refined type;
+- every array index is in range, and every divisor is non-zero;
+- every loop invariant, and that every loop and recursion ends.
+
+### Loops
+
+```
+var total = 0
+var i = 0
+while i < n
+  invariant: 0 <= i and i <= n
+  invariant: 2 * total == i * (i - 1)
+  decreases: n - i
+{
+  total = total + i
+  i = i + 1
+}
+```
+
+- A loop needs a `decreases` measure: a whole number that is not negative and
+  gets smaller on every pass.
+- An `invariant` is a condition that holds before the first pass and after
+  every pass. The checker proves both.
+- **After a loop, the checker knows only the invariants and that the condition
+  is false.** It forgets everything else about the variables the loop assigns.
+  The same holds at the start of each pass. If a later proof needs a fact
+  about such a variable, an invariant must state it.
+- A variable the loop does not assign keeps everything known about it.
+- An invariant that is true but says too little leads to "could not be
+  proven", not to a counterexample. Strengthen it.
+- The usual invariant for a counting loop bounds the counter, as in
+  `0 <= i and i <= n`, and relates the running result to the counter.
+
+### Declared types on variables
+
+A `var` declared with a type keeps that type for good:
+
+```
+var out: Array<Natural, n> = fill(n, 0)
+```
+
+The checker proves the type again at every assignment to `out`, and in return
+knows it everywhere, including inside and after loops. No invariant is needed
+to say that `out` still has length `n` or that its elements are still
+`Natural`. This is the normal way to build an array result in a loop.
+
+### Floating-point numbers
+
+The checker knows nothing about the value of an `F64`. It proves lengths,
+indices and effects for code that uses floats, and cannot prove any claim
+about a float result.
+
+### Arithmetic limits
+
+Proofs involving multiplication of two variables sometimes fail even when the
+claim is true. Stating the relationship in the simplest form, for example
+`product == done * b`, usually works.
+
+## 7. Diagnostics
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `E0101` | Syntax error | Check the layout rules in section 5 |
+| `E0201` | Type error | Read the message; it names the mismatch |
+| `E0301` | An effect is used but not declared | Declare it, or remove the call |
+| `E0401` | A contract is false, with a confirmed counterexample | The code or the contract is wrong for those inputs |
+| `E0402` | A contract could not be proven | It may be true but need a stronger invariant or `requires`, or it may be false |
+| `E0403` | No input satisfies the `requires` | Relax it |
+| `E0404` | Termination not proven, or no `decreases` | Add or correct the measure |
+| `E0501` | An example evaluates to false or breaks a contract | Fix the example or the function |
+| `W0701`, `W0702` | Missing `intent` or `examples` on a public function | Optional |
+
+When a function has a confirmed failure, later unproven conditions in the same
+function are not reported, because they are usually the same mistake again.
+
+## 8. Strictness levels
+
+`level: proven` (the default) and `level: strict` fail the check for any
+contract that is not proven. `level: checked` keeps an unproven contract as a
+runtime check instead, and the function must then declare `effects: [abort]`.
+A contract with a confirmed counterexample fails at every level.
+
+## 9. Not in the language
+
+Strings; `for` loops; `return`, `break` and `continue`; tuples; closures;
+type parameters such as `Option<T>`; methods; mutually recursive functions;
+recursive types; quantifiers such as "for all" in contracts; converting an
+`F64` to an `Int`.

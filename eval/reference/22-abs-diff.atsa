@@ -1,0 +1,13 @@
+module task
+// HEADER-BEGIN
+pub fn abs_diff(a: Int, b: Int) -> Int
+// HEADER-END
+  intent:  "Return how far apart two numbers are."
+  effects: none
+  ensures: result >= 0
+  ensures: result == a - b or result == b - a
+  examples:
+    abs_diff(3, 10) == 7
+{
+  if a >= b { a - b } else { b - a }
+}

@@ -1,0 +1,29 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+
+type Temperature =
+  | Celsius { degrees: Int }
+  | Kelvin { kelvins: Natural }
+
+pub fn to_kelvin(t: Temperature) -> Natural
+  intent:   "Convert a temperature to whole kelvins, taking 0 degrees Celsius as 273 kelvins."
+  effects:  none
+  requires: match t {
+              Celsius { degrees } => degrees >= -273,
+              Kelvin { kelvins } => true,
+            }
+  ensures:  match t {
+              Celsius { degrees: c } => result == c + 273,
+              Kelvin { kelvins: k } => result == k,
+            }
+  examples:
+    to_kelvin(Celsius { degrees: 27 }) == 300
+    to_kelvin(Kelvin { kelvins: 5 }) == 5
+// HEADER-END
+{
+  match t {
+    Celsius { degrees: d } => d + 273,
+    Kelvin { kelvins: v } => v,
+  }
+}

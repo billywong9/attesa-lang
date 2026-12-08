@@ -1,0 +1,18 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+
+pub fn power(base: Int, exponent: Natural) -> Int
+  intent:  "Raise base to a whole-number power."
+  effects: none
+  ensures: exponent == 0 implies result == 1
+  ensures: base >= 1 implies result >= 1
+  ensures: base == 0 and exponent > 0 implies result == 0
+  examples:
+    power(2, 10) == 1024
+    power(-3, 3) == -27
+// HEADER-END
+  decreases: exponent
+{
+  if exponent == 0 { 1 } else { base * power(base, exponent - 1) }
+}

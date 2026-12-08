@@ -1,0 +1,30 @@
+module task
+// HEADER-BEGIN
+type Range = {
+  low: Int,
+  high: Int,
+} where self.low <= self.high
+
+type Overlap =
+  | Common { range: Range }
+  | Disjoint
+
+pub fn intersect(a: Range, b: Range) -> Overlap
+  intent:  "Return the part two ranges share, if any. Ranges include both ends."
+  effects: none
+  ensures: match result {
+             Common { range } => range.low >= a.low and range.low >= b.low
+                                 and range.high <= a.high and range.high <= b.high
+                                 and (range.low == a.low or range.low == b.low)
+                                 and (range.high == a.high or range.high == b.high),
+             Disjoint => a.high < b.low or b.high < a.low,
+           }
+  examples:
+    intersect(Range { low: 1, high: 5 }, Range { low: 3, high: 9 }) == Common { range: Range { low: 3, high: 5 } }
+    intersect(Range { low: 1, high: 2 }, Range { low: 3, high: 9 }) == Disjoint
+// HEADER-END
+{
+  let low = if a.low >= b.low { a.low } else { b.low }
+  let high = if a.high <= b.high { a.high } else { b.high }
+  if low <= high { Common { range: Range { low: low, high: high } } } else { Disjoint }
+}

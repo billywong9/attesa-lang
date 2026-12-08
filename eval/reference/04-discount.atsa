@@ -1,0 +1,18 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+type Percent = Int where 0 <= self and self <= 100
+
+pub fn discounted(price: Natural, percent: Percent) -> Natural
+  intent:  "Return the price after taking off a whole-number percentage, rounding in the buyer's favour."
+  effects: none
+  ensures: result <= price
+  ensures: percent == 0 implies result == price
+  ensures: percent == 100 implies result == 0
+  examples:
+    discounted(200, 25) == 150
+    discounted(99, 50) == 49
+// HEADER-END
+{
+  (price * (100 - percent)) / 100
+}

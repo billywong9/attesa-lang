@@ -1,0 +1,24 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+
+pub fn clip<n: Size>(a: Array<Int, n>) -> Array<Natural, n>
+  intent:  "Replace every negative element with zero."
+  effects: none
+  examples:
+    clip([3, -1, 0, -8, 5]) == [3, 0, 0, 0, 5]
+// HEADER-END
+{
+  var out: Array<Natural, n> = fill(n, 0)
+  var i = 0
+  while i < n
+    invariant: 0 <= i and i <= n
+    decreases: n - i
+  {
+    if a[i] > 0 {
+      out[i] = a[i]
+    }
+    i = i + 1
+  }
+  out
+}

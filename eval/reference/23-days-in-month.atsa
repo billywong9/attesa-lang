@@ -1,0 +1,21 @@
+module task
+// HEADER-BEGIN
+pub fn days_in_month(month: Int, leap_year: Bool) -> Int
+// HEADER-END
+  intent:   "Return the number of days in a month of the Gregorian calendar."
+  effects:  none
+  requires: 1 <= month and month <= 12
+  ensures:  28 <= result and result <= 31
+  ensures:  month == 2 implies (leap_year implies result == 29) and (not leap_year implies result == 28)
+  examples:
+    days_in_month(2, true) == 29
+    days_in_month(4, false) == 30
+{
+  if month == 2 {
+    if leap_year { 29 } else { 28 }
+  } else if month == 4 or month == 6 or month == 9 or month == 11 {
+    30
+  } else {
+    31
+  }
+}

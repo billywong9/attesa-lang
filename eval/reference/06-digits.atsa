@@ -1,0 +1,18 @@
+module task
+// HEADER-BEGIN
+type Natural = Int where self >= 0
+type Positive = Int where self > 0
+
+pub fn digits(n: Natural) -> Positive
+  intent:  "Return how many decimal digits a number has."
+  effects: none
+  ensures: n < 10 implies result == 1
+  ensures: n >= 10 implies result >= 2
+  examples:
+    digits(0) == 1
+    digits(12345) == 5
+// HEADER-END
+  decreases: n
+{
+  if n < 10 { 1 } else { 1 + digits(n / 10) }
+}
